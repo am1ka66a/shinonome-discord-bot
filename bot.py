@@ -238,7 +238,7 @@ if bot.ai_chat is not None:
     bot.ai_chat.redpacket_handler = bot.xiaomi.handle_redpacket_request
     bot.ai_chat.is_redpacket_request = _xiaomi_wallet.is_redpacket_request
     from bot_modules import xiaomi_repo as _xiaomi_repo
-    bot.ai_chat.owner_given_lookup = lambda: max(0, -_xiaomi_repo.owner_net_sync(config.XIAOMI_SPONSOR_ID))
+    bot.ai_chat.owner_given_lookup = lambda: max(0, -_xiaomi_repo.owner_net_sync(config.XIAOMI_SPONSOR_ID, bot.xiaomi.bot_id))
 
 _event_tasks = register_events(
     bot,

@@ -329,7 +329,9 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         member = m_user
         if amount <= 0:
             return await interaction_send(interaction, "金額必須大於 0", ephemeral=True)
-        if member.bot:
+        wallet = getattr(bot, "xiaomi", None)
+        to_xiaomi = wallet is not None and wallet.is_xiaomi(member.id)
+        if member.bot and not to_xiaomi:
             return await interaction_send(interaction, "不能轉帳給機器人", ephemeral=True)
         if member.id == interaction.user.id:
             return await interaction_send(interaction, "不能轉帳給自己", ephemeral=True)
@@ -375,6 +377,33 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             inline=False
         )
         embed.set_footer(text=f"交易時間：{now_text}")
+        await interaction_send(interaction, embed=embed)
+        if to_xiaomi and interaction.channel is not None:
+            if interaction.user.id == wallet.owner_id:
+                await wallet.say(interaction.channel.id, "thanks_owner", amount=f"{amount:,}")
+                await wallet.check_apology(interaction.channel.id)
+            else:
+                await wallet.say(interaction.channel.id, "thanks", giver=interaction.user.mention, amount=f"{amount:,}")
+
+    @bot.tree.command(name="xiaomi", description="查看小咪的錢包：餘額、主人補給、大家送的錢與發出的紅包")
+    async def xiaomi_wallet(interaction: discord.Interaction):
+        wallet = getattr(bot, "xiaomi", None)
+        if wallet is None or wallet.bot_id is None:
+            return await interaction_send(interaction, "小咪的錢包還沒準備好。", ephemeral=True)
+        await interaction_defer_if_needed(interaction)
+        from bot_modules import xiaomi_repo
+        info = await asyncio.to_thread(xiaomi_repo.summary_sync, wallet.owner_id, wallet.bot_id)
+        given = info["owner_given"]
+        embed = discord.Embed(title="👛 小咪的錢包", color=0xF4A7C3)
+        embed.add_field(name="目前餘額", value=f"`{info['balance']:,}` 東雲幣", inline=False)
+        embed.add_field(
+            name="主人累計補給",
+            value=(f"`{given:,}` 東雲幣" if given >= 0 else f"`0`（主人反而多拿回 `{-given:,}`）")
+                  + "\n錢不夠下注或發紅包時才從主人那裡補",
+            inline=False)
+        embed.add_field(name="大家送的錢", value=f"`{info['gifts']:,}` 東雲幣（{info['gift_count']:,} 筆，不含主人）", inline=False)
+        embed.add_field(name="發出的紅包", value=f"`{info['redpackets']:,}` 東雲幣（{info['redpacket_count']:,} 個）", inline=False)
+        embed.set_footer(text="想送小咪錢：/transfer 選小咪")
         await interaction_send(interaction, embed=embed)
 
     @bot.tree.command(name="redpacket", description="發送紅包！")

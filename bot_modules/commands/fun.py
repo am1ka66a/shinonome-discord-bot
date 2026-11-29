@@ -127,13 +127,14 @@ def register_fun_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 "`/beg` — 乞討\n"
                 f"`/rob` — 搶劫（**僅搶匪**；約 **{int(round(ROB_BASE_SUCCESS_RATE * 100))}%** 基礎成功率、每級差 ±1%；**30 分鐘**冷卻；成功累積通緝）\n"
                 "`/rescue` — 破產救濟（餘額 0 時）\n"
-                "`/transfer` — 轉帳給其他玩家\n"
+                "`/transfer` — 轉帳給其他玩家（也可以送錢給小咪）\n"
                 "`/redpacket` — 發紅包\n"
                 "`/record` — 最近帳務紀錄（翻頁）\n"
                 "`/balance` — 餘額與戰績\n"
                 "`/cooldowns` — 查看各指令冷卻\n"
                 "`/profile` — 玩家名片\n"
-                "`/rank` — 我的全站名次"
+                "`/rank` — 我的全站名次\n"
+                "`/xiaomi` — 查看小咪的錢包"
             ),
             inline=False,
         )

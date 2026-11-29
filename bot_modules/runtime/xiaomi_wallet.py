@@ -109,7 +109,7 @@ class XiaomiWallet:
     async def prime(self) -> None:
         """Remember how far the owner's spend already is, so only new 100M steps get an apology."""
         try:
-            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id)
+            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id, self.bot_id)
         except Exception:
             self.logger.exception("查詢主人為小咪出資累計失敗")
             return
@@ -123,7 +123,7 @@ class XiaomiWallet:
             if self.notified_level is None:
                 return
         try:
-            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id)
+            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id, self.bot_id)
         except Exception:
             self.logger.exception("查詢主人為小咪出資累計失敗")
             return

@@ -10,7 +10,7 @@ from bot_modules.discord_helpers import interaction_defer_if_needed, interaction
 READ_COMMANDS = {
     "help", "adminhelp", "balance", "level", "record", "leaderboard", "lvleaderboard",
     "casino_stats", "share_stats", "wanted_status", "wanted_list", "good_citizen_list",
-    "profile", "cooldowns", "compare", "rank",
+    "profile", "cooldowns", "compare", "rank", "xiaomi",
     "admin_audit account", "admin_audit resets", "admin_audit pending",
     "admin_audit health", "admin_audit reconcile", "admin_audit ai",
 }

@@ -25,7 +25,7 @@ DEFAULT_READ_ONLY_APP_COMMANDS: typing.Set[str] = {
     "dev_list_guilds",
     "admin_audit account", "admin_audit resets", "admin_audit pending",
     "admin_audit health", "admin_audit reconcile", "admin_audit ai",
-    "profile", "cooldowns", "rank", "compare", "lottery status",
+    "profile", "cooldowns", "rank", "compare", "lottery status", "xiaomi",
     "russian_roulette stats me", "russian_roulette stats wins", "russian_roulette stats rate",
 }
 

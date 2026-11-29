@@ -51,6 +51,28 @@ class WalletRepoTests(unittest.TestCase):
         self.assertEqual(xiaomi_repo.top_up_sync(OWNER, XIAOMI, 500), 0)
         self.assertEqual((self.balance(OWNER), self.balance(XIAOMI)), (700, 900))
 
+    def log(self, uid, amount, reason):
+        self.conn.db.execute("INSERT INTO casino_logs (user_id, amount, reason) VALUES (?,?,?)", (str(uid), amount, reason))
+
+    def test_owner_transfers_count_toward_what_he_gave(self):
+        xiaomi_repo.top_up_sync(OWNER, XIAOMI, 300)
+        self.log(OWNER, -200, f"轉帳給 {XIAOMI}")
+        self.log(OWNER, -50, f"轉帳給 {XIAOMI}（備註: 零用錢）")
+        self.log(OWNER, -999, f"轉帳給 {XIAOMI}9")   # a different, longer id
+        self.assertEqual(xiaomi_repo.owner_net_sync(OWNER, XIAOMI), -550)
+        self.assertEqual(xiaomi_repo.owner_net_sync(OWNER), -300)
+
+    def test_wallet_summary(self):
+        xiaomi_repo.top_up_sync(OWNER, XIAOMI, 300)
+        self.log(XIAOMI, 70, f"收到 {PLAYER} 的轉帳")
+        self.log(XIAOMI, 30, f"收到 {PLAYER} 的轉帳（備註: 給你）")
+        self.log(XIAOMI, 500, f"收到 {OWNER} 的轉帳")          # the owner's own gifts are counted separately
+        xiaomi_repo.gift_sync(XIAOMI, PLAYER, 120)
+        info = xiaomi_repo.summary_sync(OWNER, XIAOMI)
+        self.assertEqual((info["gifts"], info["gift_count"]), (100, 2))
+        self.assertEqual((info["redpackets"], info["redpacket_count"]), (120, 1))
+        self.assertEqual((info["balance"], info["owner_given"]), (180, 300))
+
     def test_red_packet_comes_from_her_account_or_not_at_all(self):
         xiaomi_repo.top_up_sync(OWNER, XIAOMI, 400)
         self.assertTrue(xiaomi_repo.gift_sync(XIAOMI, PLAYER, 400))
@@ -145,7 +167,7 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ask("昨天那個紅包好好笑"))
 
     def test_preset_lines_fill_in_and_win_lines_ping_the_loser(self):
-        fields = {"loser": "<@3>", "owner": "<@1>", "amount": "100,000,000"}
+        fields = {"loser": "<@3>", "owner": "<@1>", "giver": "<@4>", "amount": "100,000,000"}
         for kind, lines in xiaomi_lines.LINES.items():
             for line in lines:
                 text = line.format(**fields)
