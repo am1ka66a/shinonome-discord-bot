@@ -36,6 +36,8 @@ RULES = """\
 - 回答問題不要太過長。
 - 不要用問題來結束對話。
 - 不要在回覆開頭加上自己的名字或「名字：」。
+- 只輸出小咪要說出口的話。不要寫出你的分析、判斷過程，也不要提到「跟你說話的人」「主人標記」「系統資料」「規則」「語氣」「角色設定」這類字眼。
+- 示範對話只是語氣參考，不要直接用裡面的句子，每次都用自己的話回。
 - 不要使用任何表情符號（emoji）或 Discord 自訂表情，只用文字。
 - 不要用髒話，也不要拿別人的外貌、身材、性別、種族、家人開玩笑。
 - 虧人只能針對遊戲表現（賭輸、手氣、忘記簽到），不能針對對方的身分或特徵。
@@ -253,10 +255,33 @@ def system_with_facts(base: typing.List[dict], from_owner: bool, note: str = "")
     return base + [{"type": "text", "text": "\n\n".join([FACTS_HEADER] + facts)}]
 
 
-def reply_text(response) -> str:
+# Words that only show up when the model narrates its own reasoning about the setup.
+META_MARKERS = ("跟我說話的人", "跟你說話的人", "系統資料", "本次對話", "一般語氣",
+                "照小咪", "角色設定", "回覆規則", "主人標記")
+
+
+def strip_meta_paragraphs(text: str) -> typing.Tuple[str, int]:
+    """Drop paragraphs where the model talks about its setup instead of in character.
+
+    Only for replies of several paragraphs, and never all of them: a single
+    paragraph, or one where every paragraph matches, is left as it is.
+    """
+    paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(paragraphs) < 2:
+        return text, 0
+    kept = [p for p in paragraphs if not any(marker in p for marker in META_MARKERS)]
+    if not kept or len(kept) == len(paragraphs):
+        return text, 0
+    return "\n\n".join(p.strip() for p in kept), len(paragraphs) - len(kept)
+
+
+def reply_text(response, logger=None) -> str:
     if getattr(response, "stop_reason", None) == "refusal":
         return REFUSAL_REPLY
     text = "".join(block.text for block in response.content if getattr(block, "type", None) == "text").strip()
+    text, dropped = strip_meta_paragraphs(text)
+    if dropped and logger is not None:
+        logger.info("AI 聊天回覆含內心判斷，已刪除 %s 段", dropped)
     return text[:DISCORD_CAP]
 
 
@@ -409,7 +434,7 @@ class AIChat:
                 message.author.id, usage.input_tokens, getattr(usage, "cache_read_input_tokens", 0) or 0,
                 usage.output_tokens, self.limiter.used_today, self.settings.daily_limit,
             )
-            text = reply_text(response)
+            text = reply_text(response, self.logger)
             if text:
                 await message.reply(text, mention_author=True, allowed_mentions=_ping_author_only())
         except Exception as exc:

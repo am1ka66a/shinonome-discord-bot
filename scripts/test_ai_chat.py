@@ -140,6 +140,25 @@ class PromptTests(unittest.TestCase):
         self.assertIn("除非對方問到指令或玩法，否則不要主動提到斜線指令", text)
         self.assertNotIn("請他們自己用斜線指令", text)
 
+    def test_reasoning_paragraph_is_dropped(self):
+        leaked = ("哲哲是跟我說話的人，不是主人，所以照小咪的一般語氣回。被問年紀可以說十幾歲。\n\n"
+                  "十幾歲，怎樣？別想把我當小孩。")
+        self.assertEqual(ai_chat.reply_text(response(leaked)), "十幾歲，怎樣？別想把我當小孩。")
+        self.assertEqual(ai_chat.strip_meta_paragraphs(leaked)[1], 1)
+
+    def test_single_or_all_meta_paragraphs_are_kept(self):
+        one = "照小咪的一般語氣說：哼。"
+        self.assertEqual(ai_chat.reply_text(response(one)), one)
+        both = "系統資料說你是主人。\n\n跟你說話的人是主人。"
+        self.assertEqual(ai_chat.reply_text(response(both)), both)
+        plain = "哼。\n\n才不要咧。"
+        self.assertEqual(ai_chat.reply_text(response(plain)), plain)
+
+    def test_rules_forbid_narrating_and_copying_examples(self):
+        text = ai_chat.build_system("")[0]["text"]
+        self.assertIn("只輸出小咪要說出口的話", text)
+        self.assertIn("不要直接用裡面的句子", text)
+
     def test_refusal_and_long_reply(self):
         self.assertEqual(ai_chat.reply_text(response(stop_reason="refusal")), ai_chat.REFUSAL_REPLY)
         self.assertEqual(len(ai_chat.reply_text(response("喵" * 3000))), 2000)
