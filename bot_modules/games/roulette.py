@@ -49,6 +49,7 @@ class RouletteState:
         host_id: typing.Optional[int] = None,
         challenger_id: typing.Optional[int] = None,
         opponent_id: typing.Optional[int] = None,
+        raised_ids: typing.Optional[typing.Iterable[int]] = None,
     ):
         self.match_id = match_id
         self.mode = mode
@@ -75,6 +76,8 @@ class RouletteState:
         self.host_id = host_id
         self.challenger_id = challenger_id
         self.opponent_id = opponent_id
+        # Players who already used this match's one paid skip (加注跳過).
+        self.raised_ids = [int(x) for x in (raised_ids or [])]
         self.turn_uid = turn_uid
         if self.turn_uid is None and self.mode == "duel" and self.invite_resolved:
             self.turn_uid = random.choice(self.participant_ids)
@@ -161,6 +164,7 @@ class RouletteState:
             "host_id": self.host_id,
             "challenger_id": self.challenger_id,
             "opponent_id": self.opponent_id,
+            "raised_ids": self.raised_ids,
         }
 
 
@@ -192,6 +196,7 @@ class RouletteState:
             host_id=payload.get("host_id"),
             challenger_id=payload.get("challenger_id"),
             opponent_id=payload.get("opponent_id"),
+            raised_ids=payload.get("raised_ids") or [],
         )
         if m.turn_uid is not None:
             m.turn_uid = int(m.turn_uid)
@@ -209,6 +214,15 @@ class RouletteState:
         ):
             m.configure_royale_gun(use_alive=True)
         return m
+
+
+    def can_raise_skip(self, uid: int) -> bool:
+        """Each player may pay once per match to pass their turn without pulling the trigger."""
+        return int(uid) not in self.raised_ids and len(self.alive_ids) > 1
+
+
+    def next_turn_uid(self, uid: int) -> int:
+        return self.other_uid_duel(uid) if self.mode == "duel" else self.next_alive_uid(uid)
 
 
     def mark_settled(self) -> bool:

@@ -758,6 +758,38 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
         async def pull_trigger(self, interaction: discord.Interaction, button: discord.ui.Button):
             await self._fire(interaction)
 
+        @discord.ui.button(label="💰 加注跳過（每局一次）", style=discord.ButtonStyle.primary)
+        @match_action
+        async def raise_skip(self, interaction: discord.Interaction, button: discord.ui.Button):
+            """Pay one more base bet into the pot to pass this turn without pulling the trigger."""
+            m = self.match
+            uid = interaction.user.id
+            if m.settled:
+                return await interaction_send(interaction, "對決已結束。", ephemeral=True)
+            if uid != m.turn_uid:
+                return await interaction_send(interaction, f"現在輪到 <@{m.turn_uid}>。", ephemeral=True)
+            if not m.can_raise_skip(uid):
+                return await interaction_send(interaction, "這局你已經用過加注跳過了。", ephemeral=True)
+            next_uid = m.next_turn_uid(uid)
+            note = f"💰 <@{uid}> 加注 `{m.bet_base:,}`，跳過這一輪"
+            candidate = m.to_payload()
+            candidate["stakes"][str(uid)] = m.stake_of(uid) + m.bet_base
+            candidate["raised_ids"] = [*m.raised_ids, uid]
+            candidate["turn_uid"] = next_uid
+            candidate["history"] = [*m.history, note]
+            if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤加注", "playing", candidate):
+                return await interaction_send(interaction,
+                    f"❌ 餘額不足，加注需要 `{m.bet_base:,}` 東雲幣。", ephemeral=True)
+            # The checkpoint above already holds this state.
+            m.stakes[uid] = m.stake_of(uid) + m.bet_base
+            m.raised_ids.append(uid)
+            m.turn_uid = next_uid
+            m.history.append(note)
+            shoot_view = RrShootView(m)
+            m.view = shoot_view
+            await interaction.edit_original_response(embed=m.build_embed(interaction), view=shoot_view)
+            self.stop()
+
         @match_action
         async def on_timeout(self):
             await _finish_turn_timeout(self, reason="逾時未扣扳機")
@@ -779,34 +811,6 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                     f"請由 <@{m.turn_uid}> 決定。",
                     ephemeral=True,
                 )
-            shoot_view = RrShootView(m)
-            m.view = shoot_view
-            self.stop()
-            await shoot_view._fire(interaction)
-
-        @discord.ui.button(label="💰 加注繼續", style=discord.ButtonStyle.primary)
-        @match_action
-        async def double_down(self, interaction: discord.Interaction, button: discord.ui.Button):
-            m = self.match
-            if m.settled:
-                return await interaction_send(interaction, "對決已結束。", ephemeral=True)
-            if interaction.user.id != m.turn_uid:
-                return await interaction_send(interaction,
-                    f"請由 <@{m.turn_uid}> 決定。",
-                    ephemeral=True,
-                )
-            candidate = m.to_payload()
-            candidate["stakes"][str(interaction.user.id)] = m.stake_of(interaction.user.id)+m.bet_base
-            note = f"💰 <@{interaction.user.id}> 加注 `{m.bet_base:,}` 並繼續"
-            candidate["history"] = [*m.history,note]
-            if not await m.fund({interaction.user.id:m.bet_base},interaction.id,"俄羅斯輪盤加注","choice",candidate):
-                return await interaction_send(interaction,
-                    f"❌ 餘額不足，加注需要 `{m.bet_base:,}` 東雲幣。",
-                    ephemeral=True,
-                )
-            m.stakes[interaction.user.id] = m.stake_of(interaction.user.id) + m.bet_base
-            m.history.append(note)
-            # The new stake is already committed with the checkpoint before firing.
             shoot_view = RrShootView(m)
             m.view = shoot_view
             self.stop()
@@ -855,7 +859,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
     rr_group = app_commands.Group(name="russian_roulette", description="俄羅斯輪盤對決、淘汰賽與戰績")
     stats_group = app_commands.Group(name="stats", description="俄羅斯輪盤戰績與排行榜", parent=rr_group)
 
-    @rr_group.command(name="duel", description="1v1 對決：空膛可繼續射、加注或換人；逾時判負")
+    @rr_group.command(name="duel", description="1v1 對決：空膛可繼續射或換人，每局可加注跳過一次；逾時判負")
     @app_commands.describe(member="對手", bet="雙方下注金額（相同）")
     async def russian_roulette_duel_slash(
         interaction: discord.Interaction,
@@ -897,7 +901,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                 content=(
                     f"🔫 <@{interaction.user.id}> 向 <@{member.id}> 發起 **俄羅斯輪盤對決**！\n"
                     f"注額：各 `{amount:,}` 東雲幣｜**{RUSSIAN_ROULETTE_CHAMBERS} 膛 1 彈**\n"
-                    f"規則：空膛可 **繼續射**、**加注繼續** 或 **停手換人**；**180 秒**未行動判負\n"
+                    f"規則：空膛可 **繼續射** 或 **停手換人**；每人每局可 **加注跳過** 一次；**180 秒**未行動判負\n"
                     f"<@{member.id}> 請 **120 秒** 內 **接受** 或 **選理由拒絕**；"
                     f"發起人可按 **↩️ 撤回** 收回邀請。"
                 ),

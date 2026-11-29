@@ -63,6 +63,22 @@ class RouletteRulesTests(unittest.TestCase):
         return RouletteState(match_id="test", mode="royale", guild_id=1, channel_id=2,
             bet_base=100, participant_ids=list(range(1, count+1)), stakes={i:100 for i in range(1,count+1)}, **kwargs)
 
+    def test_raise_skip_once_per_player_and_survives_restart(self):
+        duel = RouletteState(match_id="d", mode="duel", guild_id=1, channel_id=2, bet_base=100,
+                             participant_ids=[1, 2], stakes={1: 100, 2: 100}, invite_resolved=True)
+        self.assertTrue(duel.can_raise_skip(1))
+        self.assertEqual(duel.next_turn_uid(1), 2)
+        duel.raised_ids.append(1)
+        self.assertFalse(duel.can_raise_skip(1))
+        self.assertTrue(duel.can_raise_skip(2))
+        restored = RouletteState.from_record({"match_id": "d", "mode": "duel", "guild_id": 1,
+                                              "channel_id": 2, "payload": duel.to_payload()})
+        self.assertEqual(restored.raised_ids, [1])
+        royale = self.state(3, lobby_started=True)
+        self.assertEqual(royale.next_turn_uid(3), 1)
+        royale.alive_ids = [2]
+        self.assertFalse(royale.can_raise_skip(2))
+
     def test_three_to_six_player_gun_configuration_and_reload(self):
         for n in range(3, 7):
             state = self.state(n)

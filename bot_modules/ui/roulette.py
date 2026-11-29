@@ -101,7 +101,7 @@ def build_embed(
             prob_text = "`0%`"
         emb.add_field(name="下一發中彈機率", value=prob_text, inline=True)
         if awaiting_choice:
-            emb.set_footer(text="空膛！可繼續射、加注繼續，或停手換人")
+            emb.set_footer(text="空膛！可繼續射，或停手換人")
     if self.history:
         emb.add_field(name="歷程", value="\n".join(self.history[-8:]), inline=False)
     return emb
