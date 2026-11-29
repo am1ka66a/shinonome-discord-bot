@@ -2,7 +2,9 @@ import asyncio
 import contextlib
 import logging
 import random
+import time
 import typing
+from types import SimpleNamespace
 from bot_modules.runtime.policy import allowed
 from bot_modules.maintenance import active_game_action
 from functools import wraps
@@ -11,7 +13,7 @@ import discord
 from discord import app_commands
 
 from bot_modules.games.roulette import (
-    RouletteState, RR_ROYALE_MIN_PLAYERS, RR_ROYALE_MAX_PLAYERS,
+    RouletteState, hit_probability, RR_ROYALE_MIN_PLAYERS, RR_ROYALE_MAX_PLAYERS,
     RR_ROYALE_BASE_PLAYERS, RR_ROYALE_CHAMBERS_PER_EXTRA_PLAYER,
 )
 from bot_modules.ui import roulette as roulette_ui
@@ -86,6 +88,97 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
 
     def _busy_msg(uid: int) -> str:
         return f"<@{uid}> 已有進行中的俄羅斯輪盤，請先完成或等待該場結束。"
+
+    # ---- 小咪 as a player: she presses the same buttons players press. ----
+    def _xiaomi():
+        return getattr(bot, "xiaomi", None)
+
+    def _is_xiaomi(uid) -> bool:
+        wallet = _xiaomi()
+        return uid is not None and wallet is not None and wallet.is_xiaomi(uid)
+
+    async def _ignore(*args, **kwargs):
+        return None
+
+    class XiaomiInteraction:
+        """Stands in for a button click by 小咪; replies go nowhere, edits go to the match message."""
+
+        def __init__(self, match):
+            self.match = match
+            self.user = bot.user
+            self.id = time.time_ns()
+            self.guild = bot.get_guild(match.guild_id)
+            self.response = SimpleNamespace(is_done=lambda: True)
+            self.followup = SimpleNamespace(send=_ignore)
+
+        async def edit_original_response(self, **kwargs):
+            if self.match.message is not None:
+                await self.match.message.edit(**kwargs)
+
+        async def original_response(self):
+            return self.match.message
+
+    async def _xiaomi_press(view, name: str) -> None:
+        try:
+            await getattr(type(view), name)(view, XiaomiInteraction(view.match), None)
+        except Exception:
+            logging.getLogger("shinonome_bot").exception("小咪操作輪盤失敗 match=%s action=%s", view.match.match_id, name)
+
+    def _schedule(coro) -> None:
+        task = asyncio.create_task(coro)
+        _xiaomi_tasks.add(task)
+        task.add_done_callback(_xiaomi_tasks.discard)
+
+    _xiaomi_tasks: typing.Set[asyncio.Task] = set()
+
+    async def _xiaomi_turn(view) -> None:
+        """Pull the trigger, or spend her one paid skip when the next shot is 50% or worse."""
+        await asyncio.sleep(random.uniform(2.5, 4.5))
+        m = view.match
+        if m.settled or m.view is not view or not _is_xiaomi(m.turn_uid):
+            return
+        prob = hit_probability(m.remaining_chambers, m.remaining_bullets())
+        if isinstance(view, RrChoiceView):
+            # A blank was just fired: passing is free, so mostly pass; sometimes push her luck.
+            name = "continue_shoot" if prob <= 20 and random.random() < 0.3 else "pass_turn"
+            return await _xiaomi_press(view, name)
+        if prob >= 50 and m.can_raise_skip(m.turn_uid) and await _xiaomi().top_up(m.bet_base):
+            await _xiaomi_press(view, "raise_skip")
+            if bot.user.id in m.raised_ids:
+                await _xiaomi().say(m.channel_id, "raise_skip")
+            return
+        await _xiaomi_press(view, "pull_trigger")
+
+    def _xiaomi_maybe_act(view) -> None:
+        m = view.match
+        if not m.settled and _is_xiaomi(m.turn_uid):
+            _schedule(_xiaomi_turn(view))
+
+    async def _xiaomi_answer_invite(view) -> None:
+        """Accept a duel aimed at 小咪, funded by the owner, or turn it down if he is short."""
+        await asyncio.sleep(random.uniform(1.5, 3))
+        m = view.match
+        if view.resolved or m.settled:
+            return
+        if await _xiaomi().top_up(m.bet_base):
+            await _xiaomi_press(view, "accept")
+            if view.resolved and not m.settled:
+                await _xiaomi().say(m.channel_id, "accept")
+                return
+        async with m.lock:
+            if view.resolved or m.settled:
+                return
+            view.resolved = True
+            await m.refund_participants("俄羅斯輪盤取消退款", [m.challenger_id])
+            for child in view.children:
+                child.disabled = True
+            if m.message is not None:
+                with contextlib.suppress(Exception):
+                    await m.message.edit(
+                        content=f"❌ <@{m.opponent_id}> 沒有接受對決，已退回 `{m.bet_base:,}` 東雲幣。",
+                        embed=None, view=view)
+        view.stop()
+        await _xiaomi().say(m.channel_id, "broke")
 
     class RrMatch(RouletteState):
         default_chambers = RUSSIAN_ROULETTE_CHAMBERS
@@ -190,6 +283,19 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                 match_id=self.match_id, event_key="duel", credits={winner_uid: pot},
                 results={winner_uid: (True, pot - win_stake), loser_uid: (False, -lose_stake)},
                 reason="俄羅斯輪盤勝利", payload=self.to_payload(), finished=True)
+            await self.xiaomi_after(winner_uid=winner_uid, loser_uid=loser_uid, finished=True)
+
+        async def xiaomi_after(self, *, winner_uid=None, loser_uid=None, finished: bool) -> None:
+            """小咪 says her line when she wins or is knocked out; her money goes home when the match ends."""
+            wallet = _xiaomi()
+            if wallet is None or not any(_is_xiaomi(uid) for uid in self.participant_ids):
+                return
+            if _is_xiaomi(winner_uid):
+                _schedule(wallet.say(self.channel_id, "win"))
+            elif _is_xiaomi(loser_uid):
+                _schedule(wallet.say(self.channel_id, "lose"))
+            if finished:
+                wallet.sweep_soon(self.channel_id)
 
 
         async def settle_duel(self, loser_uid: int) -> int:
@@ -210,6 +316,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                 match_id=self.match_id, event_key=f"eliminate:{loser_uid}", credits=credits,
                 results=results, reason="俄羅斯輪盤淘汰賽勝利", payload=self.to_payload(),
                 finished=winner_uid is not None)
+            await self.xiaomi_after(winner_uid=winner_uid, loser_uid=loser_uid, finished=winner_uid is not None)
 
 
         async def eliminate_royale(self, uid: int, *, timeout: bool = False) -> typing.Optional[int]:
@@ -226,6 +333,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             await self.settle_event(
                 match_id=self.match_id, event_key="refund", credits=credits, results={},
                 reason=reason, payload=self.to_payload(), finished=True)
+            await self.xiaomi_after(finished=True)
 
 
     async def _finish_turn_timeout(view: discord.ui.View, *, reason: str) -> None:
@@ -423,6 +531,12 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             await interaction_defer_if_needed(interaction, thinking=False)
             async with self._callback_lock:
                 self.accepted.add(interaction.user.id)
+                for uid in (self.uid_a, self.uid_b):
+                    if _is_xiaomi(uid) and uid not in self.accepted:
+                        if not await _xiaomi().top_up(self.bet):
+                            _schedule(_xiaomi().say(self.channel_id, "broke"))
+                            return await interaction_send(interaction, "小咪這次不接受重賽。", ephemeral=True)
+                        self.accepted.add(uid)
                 await self._try_start(interaction)
 
         async def on_timeout(self):
@@ -446,6 +560,8 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             self.match = match
             self.resolved = False
             self.add_item(DeclineReasonSelect(match))
+            if _is_xiaomi(match.opponent_id) and not match.settled:
+                _schedule(_xiaomi_answer_invite(self))
 
         @discord.ui.button(label="接受", style=discord.ButtonStyle.success)
         @match_action
@@ -571,6 +687,29 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                     pass
                 await m.persist("lobby")
 
+        @discord.ui.button(label="🤖 邀請小咪", style=discord.ButtonStyle.primary)
+        async def invite_xiaomi(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await interaction_defer_if_needed(interaction, thinking=False)
+            m = self.match
+            wallet = _xiaomi()
+            if wallet is None or bot.user is None:
+                return await interaction_send(interaction, "小咪現在不能參加。", ephemeral=True)
+            if bot.user.id in m.participant_ids:
+                return await interaction_send(interaction, "小咪已經在名單裡了。", ephemeral=True)
+            if m.lobby_started or m.settled:
+                return await interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+            if rr_match_repo.user_active_match_id(bot.user.id):
+                _schedule(wallet.say(m.channel_id, "busy"))
+                return await interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
+            if not await wallet.top_up(m.bet_base):
+                _schedule(wallet.say(m.channel_id, "broke"))
+                return await interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
+            await type(self).join(self, XiaomiInteraction(m), None)
+            if bot.user.id in m.participant_ids:
+                _schedule(wallet.say(m.channel_id, "join"))
+            else:
+                wallet.sweep_soon(m.channel_id)
+
         @discord.ui.button(label="🚪 退賽", style=discord.ButtonStyle.secondary)
         async def leave(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction_defer_if_needed(interaction, thinking=False)
@@ -682,6 +821,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             super().__init__(timeout=180)
             self.match = match
             self.add_item(RrHistoryButton(match))
+            _xiaomi_maybe_act(self)
 
         async def _finish_duel(self, interaction: discord.Interaction, loser_uid: int, *, timeout: bool = False):
             m = self.match
@@ -799,6 +939,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             super().__init__(timeout=180)
             self.match = match
             self.add_item(RrHistoryButton(match))
+            _xiaomi_maybe_act(self)
 
         @discord.ui.button(label="🔫 繼續射", style=discord.ButtonStyle.danger)
         @match_action
@@ -868,7 +1009,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
     ):
         if not await _ensure_rr_open(interaction):
             return
-        if member.bot or member.id == interaction.user.id:
+        if (member.bot and not _is_xiaomi(member.id)) or member.id == interaction.user.id:
             return await interaction_send(interaction, "請指定其他玩家。", ephemeral=True)
         amount = int(bet)
         err = _validate_bet(amount)

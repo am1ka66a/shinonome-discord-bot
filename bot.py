@@ -15,6 +15,8 @@ from bot_modules import discord_helpers
 from bot_modules import discord_logging
 from bot_modules import assembly
 from bot_modules import ai_chat
+from bot_modules import rr_match_repo
+from bot_modules.runtime.xiaomi_wallet import XiaomiWallet
 from bot_modules import state_repo
 from bot_modules.runtime import policy
 from bot_modules.async_bridge import build_async_wrappers
@@ -231,6 +233,8 @@ _relay_handlers = relay.register_relay(
 )
 
 bot.ai_chat = ai_chat.create_ai_chat(logger)
+bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger,
+                          busy_checks=[lambda uid: rr_match_repo.user_active_match_id(uid) is not None])
 
 _event_tasks = register_events(
     bot,
@@ -282,6 +286,15 @@ async def reconcile_watch_task():
 
 
 _event_tasks["reconcile_watch_task"] = reconcile_watch_task
+
+
+async def xiaomi_wallet_task():
+    await bot._db_ready_event.wait()
+    await bot.wait_until_ready()
+    await bot.xiaomi.run()
+
+
+_event_tasks["xiaomi_wallet_task"] = xiaomi_wallet_task
 
 register_on_ready(
     bot,
