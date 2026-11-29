@@ -294,6 +294,16 @@ class HandleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.messages.create.await_args.kwargs["system"], chat.system)
         msg.reply.assert_awaited_once()
 
+    async def test_red_packet_request_skips_the_ai_and_the_limiter(self):
+        chat, client = make_chat()
+        chat.redpacket_handler = AsyncMock()
+        chat.is_redpacket_request = lambda text: "紅包" in text
+        msg = fake_message("給我紅包")
+        await chat.handle(msg, BOT)
+        chat.redpacket_handler.assert_awaited_once_with(msg)
+        client.messages.create.assert_not_awaited()
+        self.assertEqual(chat.limiter.used_today, 0)
+
     async def test_channel_allowlist(self):
         chat, _ = make_chat(channel_ids=frozenset({5}))
         self.assertFalse(chat.wants(fake_message(), BOT))

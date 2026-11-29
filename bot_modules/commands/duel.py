@@ -1,11 +1,14 @@
 import asyncio
 import random
+import time
 import typing
+from types import SimpleNamespace
 
 import discord
 from discord import app_commands
 from bot_modules.ui.guards import serialized_action
 from bot_modules.runtime.policy import allowed
+from bot_modules.maintenance import active_game_action
 
 
 def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
@@ -24,6 +27,32 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if store is not None:
             return await store.call("debit", sid, "duel", uid, amount, str(inter.id), reason="E卡決鬥下注")
         return await try_deduct_balance_async(uid, amount, "E卡決鬥下注")
+
+    # ---- 小咪 as an E-card player, staking the owner's money ----
+    XIAOMI_MAX_BET = 10_000_000
+    xiaomi_sessions: typing.Set[str] = set()
+    xiaomi_tasks: typing.Set[asyncio.Task] = set()
+
+    def _xiaomi():
+        return getattr(bot, "xiaomi", None)
+
+    def _is_xiaomi(uid) -> bool:
+        wallet = _xiaomi()
+        return uid is not None and wallet is not None and wallet.is_xiaomi(uid)
+
+    def _schedule(coro) -> None:
+        task = asyncio.create_task(coro)
+        xiaomi_tasks.add(task)
+        task.add_done_callback(xiaomi_tasks.discard)
+
+    if _xiaomi() is not None:
+        _xiaomi().add_busy_check(lambda uid: bool(xiaomi_sessions))
+
+    def _xiaomi_done(session_id, channel_id) -> None:
+        """Her duel is over (paid, refunded or declined): send her money home."""
+        if session_id in xiaomi_sessions:
+            xiaomi_sessions.discard(session_id)
+            _xiaomi().sweep_soon(channel_id)
 
     duel_cards = {
         "king": ("👑", "王"),
@@ -48,11 +77,54 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             self.message: typing.Optional[discord.Message] = None
             self.resolved = False
             self._callback_lock = asyncio.Lock()
+            if _is_xiaomi(opponent.id):
+                xiaomi_sessions.add(session_id)
+                _schedule(self.xiaomi_answer())
 
         async def _refund_challenger(self):
-            if store is not None and self.session_id:
-                return await store.finish(self.session_id, {}, reason="E卡決鬥取消退款", refund=True)
-            await credit_balance_with_log_async(self.challenger.id, self.bet, "E卡決鬥取消退款")
+            try:
+                if store is not None and self.session_id:
+                    return await store.finish(self.session_id, {}, reason="E卡決鬥取消退款", refund=True)
+                await credit_balance_with_log_async(self.challenger.id, self.bet, "E卡決鬥取消退款")
+            finally:
+                _xiaomi_done(self.session_id, self.message.channel.id if self.message else None)
+
+        async def xiaomi_answer(self):
+            """Accept with the owner's money, or turn it down if he can't cover it."""
+            await asyncio.sleep(random.uniform(1.5, 3))
+            wallet = _xiaomi()
+            with active_game_action(bot):
+                async with self._callback_lock:
+                    if self.resolved or self.message is None:
+                        return
+                    channel = self.message.channel
+                    funded = await wallet.top_up(self.bet) and await debit(
+                        SimpleNamespace(id=time.time_ns()), self.opponent.id, self.bet, self.session_id)
+                    self.resolved = True
+                    for child in self.children:
+                        child.disabled = True
+                    if not funded:
+                        await self._refund_challenger()
+                        try:
+                            await self.message.edit(content=(
+                                f"❌ {self.opponent.mention} 沒有接受 {self.challenger.mention} 的 E 卡決鬥，"
+                                f"已退回挑戰者注金 `{self.bet:,}`。"), view=self)
+                        except Exception:
+                            pass
+                        self.stop()
+                        return await wallet.say(channel.id, "broke")
+                    match = EDuelMatch(self.challenger, self.opponent, self.bet, self.session_id)
+                    play = EDuelPlayView(match)
+                    match.view = play
+                    match.channel = channel
+                    match.message = self.message
+                    try:
+                        await self.message.edit(content=None, embed=match.build_selection_embed(), view=play)
+                    except Exception:
+                        pass
+                    self.stop()
+                    match.xiaomi_maybe_pick()
+            await wallet.say(channel.id, "accept")
 
         @discord.ui.button(label="接受", style=discord.ButtonStyle.success)
         @serialized_action
@@ -177,6 +249,35 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             self.message: typing.Optional[discord.Message] = None
             self.settled = False
             self._callback_lock = asyncio.Lock()
+
+        @property
+        def xiaomi_uid(self) -> typing.Optional[int]:
+            for uid in (self.challenger.id, self.opponent.id):
+                if _is_xiaomi(uid):
+                    return uid
+            return None
+
+        def xiaomi_maybe_pick(self) -> None:
+            uid = self.xiaomi_uid
+            if uid is not None and not self.settled and not self.pending_outcome and uid not in self.picks:
+                _schedule(self._xiaomi_pick(uid, (self.game_no, self.round_in_game)))
+
+        async def _xiaomi_pick(self, uid: int, round_key) -> None:
+            """Pick a card uniformly from what she holds, so no fixed pattern can be read."""
+            await asyncio.sleep(random.uniform(2, 4))
+            with active_game_action(bot):
+                async with self._callback_lock:
+                    if (self.settled or self.pending_outcome or uid in self.picks
+                            or round_key != (self.game_no, self.round_in_game)):
+                        return
+                    cards = [key for key, n in self.hands.get(uid, {}).items() for _ in range(int(n or 0))]
+                    if not cards:
+                        return
+                    self.picks[uid] = random.choice(cards)
+                    if len(self.picks) < 2:
+                        await self._refresh_message()
+                    else:
+                        await self._process_round()
 
         def _make_hands(self, game_idx: int) -> typing.Dict[int, typing.Dict[str, int]]:
             roles = self.game_roles[game_idx]
@@ -312,6 +413,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     "game_no": self.game_no, "round_in_game": self.round_in_game,
                     "history": self.round_history, "roles": self.game_roles,
                 })
+            self.xiaomi_maybe_pick()
             if not self.message or not self.view:
                 return
             try:
@@ -368,6 +470,24 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             else:
                 await settle_duel_payouts_with_log_async(self.challenger.id, self.opponent.id, a_amt, b_amt, s_a, s_b)
             return {"a": a_amt, "b": b_amt, "s_a": s_a, "s_b": s_b}
+
+        def _xiaomi_result(self, payouts, channel_id) -> None:
+            uid = self.xiaomi_uid
+            if uid is None:
+                return
+            wallet = _xiaomi()
+            other = self.opponent.id if uid == self.challenger.id else self.challenger.id
+            if uid == self.challenger.id:
+                mine, theirs = payouts["s_a"], payouts["s_b"]
+            else:
+                mine, theirs = payouts["s_b"], payouts["s_a"]
+            if channel_id is not None and mine != theirs and not getattr(self, "interrupted", False):
+                if mine > theirs:
+                    kind = "win_owner" if other == wallet.owner_id else "win"
+                else:
+                    kind = "lose_owner" if other == wallet.owner_id else "lose"
+                _schedule(wallet.say(channel_id, kind, loser=f"<@{other}>"))
+            _xiaomi_done(self.session_id, channel_id)
 
         def _build_final_embed(self, payouts: typing.Dict[str, int]) -> discord.Embed:
             s_a = payouts["s_a"]
@@ -481,14 +601,17 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         async def finish_pending(self):
             if self.settled:
                 return
+            channel_id = getattr(self.channel, "id", None)
             if self.pending_outcome == "refund":
                 await self._refund_both("E卡決鬥逾時退款")
                 self.settled = True
                 if self.view:
                     self.view.stop()
+                _xiaomi_done(self.session_id, channel_id)
                 return
             payouts = await self._settle_match()
             self.settled = True
+            self._xiaomi_result(payouts, channel_id)
             if self.message and self.view:
                 for child in self.view.children:
                     child.disabled = True
@@ -571,8 +694,10 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await interaction_send(interaction, "⛔ `/duel` 目前暫時關閉中。", ephemeral=True)
         if not interaction.guild:
             return await interaction_send(interaction, "請在伺服器頻道使用。", ephemeral=True)
-        if member.bot:
+        if member.bot and not _is_xiaomi(member.id):
             return await interaction_send(interaction, "不能對機器人發起決鬥。", ephemeral=True)
+        if _is_xiaomi(member.id) and bet > XIAOMI_MAX_BET:
+            return await interaction_send(interaction, f"跟小咪決鬥的注金上限是 `{XIAOMI_MAX_BET:,}`。", ephemeral=True)
         if member.id == interaction.user.id:
             return await interaction_send(interaction, "不能對自己發起決鬥。", ephemeral=True)
         if bet <= 0:

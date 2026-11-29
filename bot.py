@@ -235,6 +235,10 @@ _relay_handlers = relay.register_relay(
 bot.ai_chat = ai_chat.create_ai_chat(logger)
 bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger,
                           busy_checks=[lambda uid: rr_match_repo.user_active_match_id(uid) is not None])
+if bot.ai_chat is not None:
+    from bot_modules.runtime import xiaomi_wallet as _xiaomi_wallet
+    bot.ai_chat.redpacket_handler = bot.xiaomi.handle_redpacket_request
+    bot.ai_chat.is_redpacket_request = _xiaomi_wallet.is_redpacket_request
 
 _event_tasks = register_events(
     bot,

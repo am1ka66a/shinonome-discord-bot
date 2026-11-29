@@ -99,6 +99,47 @@ class ApologyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(line.startswith("{loser}") for line in xiaomi_lines.LINES["win"]))
         self.assertTrue(all("呆" not in line for line in xiaomi_lines.LINES["win_owner"] + xiaomi_lines.LINES["lose_owner"]))
 
+    def redpacket_message(self, uid=PLAYER):
+        return SimpleNamespace(author=SimpleNamespace(id=uid), channel=SimpleNamespace(id=9), reply=AsyncMock())
+
+    async def test_red_packet_odds_once_a_day_and_owner_pays(self):
+        self.wallet.pay_from_owner = AsyncMock(return_value=True)
+        self.wallet.random = lambda: 0.1          # under 20%: she gives
+        first = self.redpacket_message()
+        await self.wallet.handle_redpacket_request(first)
+        receiver, amount, reason, channel = self.wallet.pay_from_owner.await_args.args
+        self.assertEqual((receiver, reason, channel), (PLAYER, "小咪紅包", 9))
+        self.assertTrue(50_000 <= amount <= 1_000_000)
+        self.assertIn(f"{amount:,}", first.reply.await_args.args[0])
+        again = self.redpacket_message()
+        await self.wallet.handle_redpacket_request(again)  # second ask the same day
+        self.assertEqual(self.wallet.pay_from_owner.await_count, 1)
+        self.assertIn(again.reply.await_args.args[0], xiaomi_wallet.xiaomi_lines.LINES["redpacket_again"])
+
+    async def test_red_packet_refusal_counts_as_todays_ask(self):
+        self.wallet.pay_from_owner = AsyncMock(return_value=True)
+        self.wallet.random = lambda: 0.5          # over 20%: she refuses
+        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        self.wallet.random = lambda: 0.0
+        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        self.wallet.pay_from_owner.assert_not_awaited()
+
+    async def test_red_packet_owner_short_and_owner_asking(self):
+        self.wallet.pay_from_owner = AsyncMock(return_value=False)
+        self.wallet.random = lambda: 0.0
+        short = self.redpacket_message()
+        await self.wallet.handle_redpacket_request(short)
+        self.assertIn(short.reply.await_args.args[0], xiaomi_wallet.xiaomi_lines.LINES["redpacket_broke"])
+        owner = self.redpacket_message(OWNER)
+        await self.wallet.handle_redpacket_request(owner)
+        self.assertEqual(self.wallet.pay_from_owner.await_count, 1)
+
+    def test_red_packet_request_wording(self):
+        ask = xiaomi_wallet.is_redpacket_request
+        self.assertTrue(ask("小咪給我紅包"))
+        self.assertTrue(ask("紅包發一個來"))
+        self.assertFalse(ask("昨天那個紅包好好笑"))
+
     def test_loss_level(self):
         self.assertEqual([xiaomi_wallet.loss_level(x) for x in (-5, 0, 99_999_999, 100_000_000, 350_000_000)],
                          [0, 0, 0, 1, 3])

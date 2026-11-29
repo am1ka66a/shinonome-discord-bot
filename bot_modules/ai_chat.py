@@ -281,6 +281,9 @@ class AIChat:
         self.logger = logger
         # balance_lookup(user_ids) -> (balances by user id, top of the balance board); blocking, read only.
         self.balance_lookup = balance_lookup
+        # Set by bot.py once 小咪's wallet exists: async handler(message) for red packet requests.
+        self.redpacket_handler = None
+        self.is_redpacket_request = lambda text: False
         if client is None:
             from anthropic import AsyncAnthropic
             client = AsyncAnthropic(api_key=settings.api_key, timeout=60.0, max_retries=2)
@@ -360,6 +363,9 @@ class AIChat:
         return balance_note(people, balances, leaders, name_of)
 
     async def handle(self, message, bot_user) -> None:
+        # A red packet request is answered by 小咪's wallet with preset lines, without an AI call.
+        if self.redpacket_handler is not None and self.is_redpacket_request(message.clean_content):
+            return await self.redpacket_handler(message)
         refused = self.limiter.try_acquire(message.author.id)
         self._sync_day()
         if refused:

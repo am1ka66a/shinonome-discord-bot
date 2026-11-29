@@ -7,11 +7,29 @@
   game that pushed it over (once per event, even if it jumps two levels).
 """
 import asyncio
+import datetime
+import random
+import re
 import typing
 
 from bot_modules import xiaomi_lines, xiaomi_repo
 
 APOLOGY_STEP = 100_000_000
+REDPACKET_CHANCE = 0.20
+REDPACKET_MIN = 50_000
+REDPACKET_MAX = 1_000_000
+REDPACKET_REASON = "小咪紅包"
+_TW = datetime.timezone(datetime.timedelta(hours=8))
+# "紅包" plus a word that asks for one, so a passing mention of red packets is not a request.
+REDPACKET_ASK = re.compile(r"紅包.*[給發要討求來]|[給發要討求來].*紅包")
+
+
+def is_redpacket_request(text: str) -> bool:
+    return bool(REDPACKET_ASK.search(text or ""))
+
+
+def _tw_day() -> str:
+    return datetime.datetime.now(_TW).date().isoformat()
 
 
 def loss_level(loss: int, step: int = APOLOGY_STEP) -> int:
@@ -26,6 +44,10 @@ class XiaomiWallet:
         self.busy_checks = list(busy_checks)
         self.notified_level: typing.Optional[int] = None
         self.last_channel_id: typing.Optional[int] = None
+        # Who already asked for a red packet today (kept in memory: a restart lets people ask again).
+        self.redpacket_day = _tw_day()
+        self.redpacket_asked: typing.Set[int] = set()
+        self.random = random.random
         self._sweep_lock = asyncio.Lock()
 
     @property
@@ -85,6 +107,33 @@ class XiaomiWallet:
         if paid:
             await self.check_apology(channel_id)
         return paid
+
+    async def handle_redpacket_request(self, message) -> None:
+        """Each member may ask once a day; 20% of asks get 50,000 to 1,000,000 from the owner."""
+        uid = int(message.author.id)
+        channel_id = message.channel.id
+        day = _tw_day()
+        if day != self.redpacket_day:
+            self.redpacket_day, self.redpacket_asked = day, set()
+        if uid == self.owner_id:
+            kind, fields = "redpacket_owner", {}
+        elif uid in self.redpacket_asked:
+            kind, fields = "redpacket_again", {}
+        else:
+            self.redpacket_asked.add(uid)
+            if self.random() >= REDPACKET_CHANCE:
+                kind, fields = "redpacket_refuse", {}
+            else:
+                amount = random.randint(REDPACKET_MIN, REDPACKET_MAX)
+                if await self.pay_from_owner(uid, amount, REDPACKET_REASON, channel_id):
+                    kind, fields = "redpacket_give", {"amount": f"{amount:,}"}
+                    self.logger.info("小咪發紅包給 %s：%s（主人出資）", uid, amount)
+                else:
+                    kind, fields = "redpacket_broke", {}
+        try:
+            await message.reply(xiaomi_lines.pick(kind, **fields), mention_author=True)
+        except Exception:
+            self.logger.exception("小咪回覆紅包請求失敗 user=%s", uid)
 
     async def check_apology(self, channel_id: typing.Optional[int] = None) -> None:
         """Apologize in the game's channel each time realized loss passes another 100,000,000."""
