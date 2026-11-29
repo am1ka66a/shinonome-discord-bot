@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bot_modules import ai_chat
+from bot_modules.xiaomi import chat as ai_chat
 
 BOT = SimpleNamespace(id=999)
 IDS = itertools.count(1000)

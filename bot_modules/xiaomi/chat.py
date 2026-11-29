@@ -14,7 +14,7 @@ import time
 import typing
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 DEFAULT_PERSONA_FILE = DATA_DIR / "ai_persona.md"
 DEFAULT_SERVER_INFO_FILE = DATA_DIR / "ai_server_info.md"
 DEFAULT_OWNER_IDS = "531308526262550528"

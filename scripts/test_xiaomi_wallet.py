@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bot_modules import xiaomi_lines, xiaomi_repo
-from bot_modules.runtime import xiaomi_wallet
+from bot_modules.xiaomi import lines as xiaomi_lines, repo as xiaomi_repo
+from bot_modules.xiaomi import wallet as xiaomi_wallet
 from test_regressions import SqliteConnection
 
 OWNER, XIAOMI, PLAYER = 1, 2, 3

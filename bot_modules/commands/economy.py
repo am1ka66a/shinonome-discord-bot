@@ -391,7 +391,7 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if wallet is None or wallet.bot_id is None:
             return await interaction_send(interaction, "小咪的錢包還沒準備好。", ephemeral=True)
         await interaction_defer_if_needed(interaction)
-        from bot_modules import xiaomi_repo
+        from bot_modules.xiaomi import repo as xiaomi_repo
         info = await asyncio.to_thread(xiaomi_repo.summary_sync, wallet.owner_id, wallet.bot_id)
         given = info["owner_given"]
         embed = discord.Embed(title="👛 小咪的錢包", color=0xF4A7C3)

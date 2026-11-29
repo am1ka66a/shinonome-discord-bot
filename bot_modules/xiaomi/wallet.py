@@ -12,7 +12,7 @@ import random
 import re
 import typing
 
-from bot_modules import xiaomi_lines, xiaomi_repo
+from bot_modules.xiaomi import lines as xiaomi_lines, repo as xiaomi_repo
 
 APOLOGY_STEP = 100_000_000
 REDPACKET_CHANCE = 0.20

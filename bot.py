@@ -14,8 +14,8 @@ from bot_modules import domain_sync
 from bot_modules import discord_helpers
 from bot_modules import discord_logging
 from bot_modules import assembly
-from bot_modules import ai_chat
-from bot_modules.runtime.xiaomi_wallet import XiaomiWallet
+from bot_modules.xiaomi import chat as ai_chat
+from bot_modules.xiaomi.wallet import XiaomiWallet
 from bot_modules import state_repo
 from bot_modules.runtime import policy
 from bot_modules.async_bridge import build_async_wrappers
@@ -234,10 +234,10 @@ _relay_handlers = relay.register_relay(
 bot.ai_chat = ai_chat.create_ai_chat(logger)
 bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger)
 if bot.ai_chat is not None:
-    from bot_modules.runtime import xiaomi_wallet as _xiaomi_wallet
+    from bot_modules.xiaomi import wallet as _xiaomi_wallet
     bot.ai_chat.redpacket_handler = bot.xiaomi.handle_redpacket_request
     bot.ai_chat.is_redpacket_request = _xiaomi_wallet.is_redpacket_request
-    from bot_modules import xiaomi_repo as _xiaomi_repo
+    from bot_modules.xiaomi import repo as _xiaomi_repo
     bot.ai_chat.owner_given_lookup = lambda: max(0, -_xiaomi_repo.owner_net_sync(config.XIAOMI_SPONSOR_ID, bot.xiaomi.bot_id))
 
 _event_tasks = register_events(
