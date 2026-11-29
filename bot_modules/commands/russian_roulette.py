@@ -142,7 +142,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             # A blank was just fired: passing is free, so mostly pass; sometimes push her luck.
             name = "continue_shoot" if prob <= 20 and random.random() < 0.3 else "pass_turn"
             return await _xiaomi_press(view, name)
-        if prob >= 50 and m.can_raise_skip(m.turn_uid) and await _xiaomi().top_up(m.bet_base):
+        if prob >= 50 and m.can_raise_skip(m.turn_uid) and await _xiaomi().top_up(m.bet_base, m.channel_id):
             await _xiaomi_press(view, "raise_skip")
             if bot.user.id in m.raised_ids:
                 await _xiaomi().say(m.channel_id, "raise_skip")
@@ -160,7 +160,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
         m = view.match
         if view.resolved or m.settled:
             return
-        if await _xiaomi().top_up(m.bet_base):
+        if await _xiaomi().top_up(m.bet_base, m.channel_id):
             await _xiaomi_press(view, "accept")
             if view.resolved and not m.settled:
                 await _xiaomi().say(m.channel_id, "accept")
@@ -286,9 +286,9 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             await self.xiaomi_after(winner_uid=winner_uid, loser_uid=loser_uid, finished=True)
 
         async def xiaomi_after(self, *, winner_uid=None, loser_uid=None, finished: bool) -> None:
-            """小咪 says her line when she wins or is knocked out; her money goes home when the match ends."""
+            """小咪 says her line when she wins or is knocked out; her winnings stay in her account."""
             wallet = _xiaomi()
-            if wallet is None or not any(_is_xiaomi(uid) for uid in self.participant_ids):
+            if wallet is None:
                 return
             if _is_xiaomi(winner_uid):
                 if loser_uid == wallet.owner_id:
@@ -297,8 +297,6 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                     _schedule(wallet.say(self.channel_id, "win", loser=f"<@{loser_uid}>"))
             elif _is_xiaomi(loser_uid):
                 _schedule(wallet.say(self.channel_id, "lose_owner" if winner_uid == wallet.owner_id else "lose"))
-            if finished:
-                wallet.sweep_soon(self.channel_id)
 
 
         async def settle_duel(self, loser_uid: int) -> int:
@@ -536,7 +534,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
                 self.accepted.add(interaction.user.id)
                 for uid in (self.uid_a, self.uid_b):
                     if _is_xiaomi(uid) and uid not in self.accepted:
-                        if not await _xiaomi().top_up(self.bet):
+                        if not await _xiaomi().top_up(self.bet, self.channel_id):
                             _schedule(_xiaomi().say(self.channel_id, "broke"))
                             return await interaction_send(interaction, "小咪這次不接受重賽。", ephemeral=True)
                         self.accepted.add(uid)
@@ -704,14 +702,12 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             if rr_match_repo.user_active_match_id(bot.user.id):
                 _schedule(wallet.say(m.channel_id, "busy"))
                 return await interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
-            if not await wallet.top_up(m.bet_base):
+            if not await wallet.top_up(m.bet_base, m.channel_id):
                 _schedule(wallet.say(m.channel_id, "broke"))
                 return await interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
             await type(self).join(self, XiaomiInteraction(m), None)
             if bot.user.id in m.participant_ids:
                 _schedule(wallet.say(m.channel_id, "join"))
-            else:
-                wallet.sweep_soon(m.channel_id)
 
         @discord.ui.button(label="🚪 退賽", style=discord.ButtonStyle.secondary)
         async def leave(self, interaction: discord.Interaction, button: discord.ui.Button):

@@ -15,7 +15,6 @@ from bot_modules import discord_helpers
 from bot_modules import discord_logging
 from bot_modules import assembly
 from bot_modules import ai_chat
-from bot_modules import rr_match_repo
 from bot_modules.runtime.xiaomi_wallet import XiaomiWallet
 from bot_modules import state_repo
 from bot_modules.runtime import policy
@@ -233,8 +232,7 @@ _relay_handlers = relay.register_relay(
 )
 
 bot.ai_chat = ai_chat.create_ai_chat(logger)
-bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger,
-                          busy_checks=[lambda uid: rr_match_repo.user_active_match_id(uid) is not None])
+bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger)
 if bot.ai_chat is not None:
     from bot_modules.runtime import xiaomi_wallet as _xiaomi_wallet
     bot.ai_chat.redpacket_handler = bot.xiaomi.handle_redpacket_request
@@ -295,7 +293,8 @@ _event_tasks["reconcile_watch_task"] = reconcile_watch_task
 async def xiaomi_wallet_task():
     await bot._db_ready_event.wait()
     await bot.wait_until_ready()
-    await bot.xiaomi.run()
+    await bot.xiaomi.prime()  # only 100M steps passed from now on get an apology
+    await asyncio.Event().wait()
 
 
 _event_tasks["xiaomi_wallet_task"] = xiaomi_wallet_task

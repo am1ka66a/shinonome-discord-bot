@@ -273,7 +273,7 @@ class HandleTests(unittest.IsolatedAsyncioTestCase):
         msg = fake_message("小強有多少錢", mentions=(BOT, friend))
         msg.guild = SimpleNamespace(get_member=lambda uid: friend if uid == 2 else None)
         await chat.handle(msg, BOT)
-        self.assertEqual(asked, [["1", "2"]])
+        self.assertEqual(asked, [["1", "999", "2"]])
         kwargs = client.messages.create.await_args.kwargs
         self.assertEqual(len(kwargs["messages"]), 1)
         facts = kwargs["system"][-1]["text"]

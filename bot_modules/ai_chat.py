@@ -346,6 +346,8 @@ class AIChat:
             return ""
         bot_id = getattr(bot_user, "id", None)
         people = [(str(message.author.id), speaker_label(message.author), "（跟你說話的人）")]
+        if bot_id is not None:
+            people.append((str(bot_id), "你（小咪）自己的帳戶", "（玩遊戲、發紅包都用這裡的錢，不夠時主人會補）"))
         for m in getattr(message, "mentions", ()) or ():
             if m.id != bot_id and str(m.id) not in {p[0] for p in people}:
                 people.append((str(m.id), speaker_label(m), ""))

@@ -45,14 +45,9 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         xiaomi_tasks.add(task)
         task.add_done_callback(xiaomi_tasks.discard)
 
-    if _xiaomi() is not None:
-        _xiaomi().add_busy_check(lambda uid: bool(xiaomi_sessions))
-
     def _xiaomi_done(session_id, channel_id) -> None:
-        """Her duel is over (paid, refunded or declined): send her money home."""
-        if session_id in xiaomi_sessions:
-            xiaomi_sessions.discard(session_id)
-            _xiaomi().sweep_soon(channel_id)
+        """Her duel is over (paid, refunded or declined); her winnings stay in her account."""
+        xiaomi_sessions.discard(session_id)
 
     duel_cards = {
         "king": ("👑", "王"),
@@ -90,7 +85,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 _xiaomi_done(self.session_id, self.message.channel.id if self.message else None)
 
         async def xiaomi_answer(self):
-            """Accept with the owner's money, or turn it down if he can't cover it."""
+            """Accept with her own money (the owner covers any shortfall), or turn it down."""
             await asyncio.sleep(random.uniform(1.5, 3))
             wallet = _xiaomi()
             with active_game_action(bot):
@@ -98,7 +93,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     if self.resolved or self.message is None:
                         return
                     channel = self.message.channel
-                    funded = await wallet.top_up(self.bet) and await debit(
+                    funded = await wallet.top_up(self.bet, channel.id) and await debit(
                         SimpleNamespace(id=time.time_ns()), self.opponent.id, self.bet, self.session_id)
                     self.resolved = True
                     for child in self.children:
