@@ -291,9 +291,12 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             if wallet is None or not any(_is_xiaomi(uid) for uid in self.participant_ids):
                 return
             if _is_xiaomi(winner_uid):
-                _schedule(wallet.say(self.channel_id, "win"))
+                if loser_uid == wallet.owner_id:
+                    _schedule(wallet.say(self.channel_id, "win_owner"))
+                else:
+                    _schedule(wallet.say(self.channel_id, "win", loser=f"<@{loser_uid}>"))
             elif _is_xiaomi(loser_uid):
-                _schedule(wallet.say(self.channel_id, "lose"))
+                _schedule(wallet.say(self.channel_id, "lose_owner" if winner_uid == wallet.owner_id else "lose"))
             if finished:
                 wallet.sweep_soon(self.channel_id)
 
