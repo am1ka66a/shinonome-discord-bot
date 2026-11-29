@@ -106,29 +106,33 @@ class XiaomiWallet:
             self.logger.info("小咪發紅包給 %s：%s", receiver_id, amount)
         return paid
 
-    async def prime(self) -> None:
-        """Remember how far the owner's spend already is, so only new 100M steps get an apology."""
+    async def _spent(self) -> typing.Optional[int]:
+        """What 小咪 has used up of the owner's money: top-ups only, not coins he chose to give her."""
         try:
-            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id, self.bot_id)
+            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id)
         except Exception:
-            self.logger.exception("查詢主人為小咪出資累計失敗")
-            return
-        if self.notified_level is None:
-            self.notified_level = loss_level(-net)
+            self.logger.exception("查詢小咪用掉主人多少錢失敗")
+            return None
+        return max(0, -net)
+
+    async def prime(self) -> None:
+        """Remember how far her spending already is, so only new 100M steps get an apology."""
+        spent = await self._spent()
+        if spent is not None and self.notified_level is None:
+            self.notified_level = loss_level(spent)
 
     async def check_apology(self, channel_id: typing.Optional[int] = None) -> None:
-        """Apologize in the game's channel each time the owner's spend passes another 100,000,000."""
+        """Apologize in the game's channel each time her spending passes another 100,000,000."""
         if self.notified_level is None:
             await self.prime()
             if self.notified_level is None:
                 return
-        try:
-            net = await asyncio.to_thread(xiaomi_repo.owner_net_sync, self.owner_id, self.bot_id)
-        except Exception:
-            self.logger.exception("查詢主人為小咪出資累計失敗")
+        loss = await self._spent()
+        if loss is None:
             return
-        loss = max(0, -net)
         level = loss_level(loss)
+        if level < self.notified_level:  # the total went down (e.g. a corrected count): follow it
+            self.notified_level = level
         if level <= self.notified_level:
             return
         self.notified_level = level  # one apology per event, even if it jumped several levels

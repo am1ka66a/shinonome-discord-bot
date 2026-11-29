@@ -100,6 +100,22 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.wallet.say.await_args_list[0].args[:2], (9, "apology"))
         self.assertEqual(self.wallet.say.await_args.kwargs["amount"], "420,000,000")
 
+    async def test_apology_ignores_owner_gifts_and_follows_a_lower_total(self):
+        calls = []
+
+        def net(owner_id, bot_id=None):
+            calls.append(bot_id)
+            return -50_000_000
+
+        with patch.object(xiaomi_repo, "owner_net_sync", side_effect=net):
+            await self.wallet.prime()
+        self.assertEqual(calls, [None])            # gifts via /transfer are not counted
+        self.wallet.notified_level = 8             # left over from the old count
+        await self.check(-50_000_000)
+        self.assertEqual(self.wallet.notified_level, 0)
+        await self.check(-150_000_000)             # a real new 100M after that still apologizes
+        self.wallet.say.assert_awaited_once()
+
     async def test_restart_does_not_repeat_old_apologies(self):
         with patch.object(xiaomi_repo, "owner_net_sync", return_value=-250_000_000):
             await self.wallet.prime()
