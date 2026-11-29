@@ -281,6 +281,8 @@ class AIChat:
         self.logger = logger
         # balance_lookup(user_ids) -> (balances by user id, top of the balance board); blocking, read only.
         self.balance_lookup = balance_lookup
+        # Set by bot.py: blocking () -> how much the owner has given 小咪 in total.
+        self.owner_given_lookup = None
         # Set by bot.py once 小咪's wallet exists: async handler(message) for red packet requests.
         self.redpacket_handler = None
         self.is_redpacket_request = lambda text: False
@@ -356,13 +358,22 @@ class AIChat:
         except Exception:
             self.logger.exception("AI 聊天查詢餘額失敗，這次回覆不附餘額")
             return ""
+        given = None
+        if self.owner_given_lookup is not None:
+            try:
+                given = await asyncio.to_thread(self.owner_given_lookup)
+            except Exception:
+                self.logger.exception("AI 聊天查詢主人出資累計失敗")
         guild = getattr(message, "guild", None)
 
         def name_of(uid: str) -> str:
             member = guild.get_member(int(uid)) if guild is not None else None
             return speaker_label(member) if member is not None else "某位玩家"
 
-        return balance_note(people, balances, leaders, name_of)
+        note = balance_note(people, balances, leaders, name_of)
+        if given is not None:
+            note += f"\n主人到目前為止總共補給你 {given:,} 東雲幣（你錢不夠時才會從主人那裡補）。"
+        return note
 
     async def handle(self, message, bot_user) -> None:
         # A red packet request is answered by 小咪's wallet with preset lines, without an AI call.

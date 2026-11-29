@@ -282,6 +282,16 @@ class HandleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- 小強：70", facts)
         self.assertIn("1. 小強 70", facts)
 
+    async def test_owner_given_total_is_part_of_the_facts(self):
+        chat, client = make_chat()
+        chat.balance_lookup = lambda ids: ({}, [])
+        chat.owner_given_lookup = lambda: 1_234_000
+        msg = fake_message("主人給你多少錢")
+        msg.guild = None
+        await chat.handle(msg, BOT)
+        facts = client.messages.create.await_args.kwargs["system"][-1]["text"]
+        self.assertIn("主人到目前為止總共補給你 1,234,000 東雲幣", facts)
+
     async def test_balance_lookup_failure_still_replies(self):
         chat, client = make_chat()
 
