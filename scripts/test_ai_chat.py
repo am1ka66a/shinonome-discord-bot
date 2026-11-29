@@ -140,6 +140,11 @@ class PromptTests(unittest.TestCase):
         self.assertIn("除非對方問到指令或玩法，否則不要主動提到斜線指令", text)
         self.assertNotIn("請他們自己用斜線指令", text)
 
+    def test_simplified_chinese_is_converted_to_traditional(self):
+        self.assertEqual(ai_chat.reply_text(response("哼，这个游戏你不会玩吧")), "哼，這個遊戲你不會玩吧")
+        trad = "欸～才不要咧，呆瓜。乾脆別玩了，面對後面的麵。"
+        self.assertEqual(ai_chat.reply_text(response(trad)), trad)
+
     def test_reasoning_paragraph_is_dropped(self):
         leaked = ("哲哲是跟我說話的人，不是主人，所以照小咪的一般語氣回。被問年紀可以說十幾歲。\n\n"
                   "十幾歲，怎樣？別想把我當小孩。")

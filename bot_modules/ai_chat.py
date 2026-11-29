@@ -275,6 +275,18 @@ def strip_meta_paragraphs(text: str) -> typing.Tuple[str, int]:
     return "\n\n".join(p.strip() for p in kept), len(paragraphs) - len(kept)
 
 
+_TO_TRADITIONAL = None
+
+
+def to_traditional(text: str) -> str:
+    """Turn any Simplified Chinese the model slips in into Taiwan Traditional; Traditional text is unchanged."""
+    global _TO_TRADITIONAL
+    if _TO_TRADITIONAL is None:
+        from opencc import OpenCC
+        _TO_TRADITIONAL = OpenCC("s2tw")
+    return _TO_TRADITIONAL.convert(text)
+
+
 def reply_text(response, logger=None) -> str:
     if getattr(response, "stop_reason", None) == "refusal":
         return REFUSAL_REPLY
@@ -282,7 +294,7 @@ def reply_text(response, logger=None) -> str:
     text, dropped = strip_meta_paragraphs(text)
     if dropped and logger is not None:
         logger.info("AI 聊天回覆含內心判斷，已刪除 %s 段", dropped)
-    return text[:DISCORD_CAP]
+    return to_traditional(text)[:DISCORD_CAP]
 
 
 def is_addressed_to_bot(message, bot_user) -> bool:
