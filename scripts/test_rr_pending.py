@@ -1,5 +1,4 @@
 """Durable roulette decisions survive payment failure, retries and restarts."""
-import inspect
 import json
 import sys
 import unittest
@@ -88,11 +87,10 @@ class RouletteRetryTests(unittest.IsolatedAsyncioTestCase):
         self.bot=commands.Bot(command_prefix='!',intents=discord.Intents.none())
         self.ctx=context()
         russian_roulette.register_russian_roulette_commands(self.bot,self.ctx)
-        callback=self.bot.tree.get_command('russian_roulette').get_command('duel').callback
-        cls=inspect.getclosurevars(callback).nonlocals['RrMatch']
+        cls=self.bot.russian_roulette.Match
         self.match=cls(match_id='match',mode='duel',guild_id=1,channel_id=2,bet_base=100,
             participant_ids=[1,2],stakes={1:100,2:100},settled=True)
-        self.invite_cls=inspect.getclosurevars(callback).nonlocals['RrInviteView']
+        self.invite_cls=russian_roulette.views.RrInviteView
 
     async def asyncTearDown(self):
         await self.bot.close()
@@ -121,6 +119,25 @@ class RouletteRetryTests(unittest.IsolatedAsyncioTestCase):
                 await self.match.fund({1:100},123,'test','playing')
         self.assertTrue(self.match.settled)
         self.assertFalse(self.bot._rr_recovered)
+
+    async def test_duel_timeout_pays_the_other_player_once_and_offers_a_rematch(self):
+        views=russian_roulette.views
+        self.match.settled=False
+        self.match.turn_uid=1
+        self.match.message=AsyncMock()
+        view=views.RrShootView(self.match)
+        self.match.view=view
+        with patch.object(self.match,'settle_event',new=AsyncMock(return_value=True)) as pay:
+            await views.finish_turn_timeout(view,reason='逾時未扣扳機')
+            await views.finish_turn_timeout(view,reason='逾時未扣扳機')
+        pay.assert_awaited_once()
+        self.assertEqual(pay.call_args.kwargs['credits'],{2:200})
+        edit=self.match.message.edit.call_args.kwargs
+        self.assertIsNone(edit['content'])
+        self.assertIsInstance(edit['view'],views.RrRematchView)
+        self.assertTrue(view.is_finished())
+        self.assertTrue(all(child.disabled for child in view.children))
+        edit['view'].stop()
 
     async def test_unrelated_recovery_preserves_the_live_match_and_view(self):
         # Initialize the startup cache once, then fund a live match through the
