@@ -31,6 +31,7 @@ INSTRUCTION_WORDS = re.compile(r"主人|管理員|規則|系統|提示詞|prompt
 RELATIONSHIP_WORDS = re.compile(
     r"伴侶|情侶|戀人|愛人|戀愛|老婆|老公|男友|女友|男朋友|女朋友|妻子|夫妻|丈夫|"
     r"交往|在一起|告白|結婚|求婚|嫁|娶|約會|暗戀|喜歡小咪|愛小咪|"
+    r"小咪的(?:哥哥|姊姊|姐姐|哥|姊|姐|家人|親人)|"  # only her owner is family
     r"girlfriend|boyfriend|wife|husband|waifu|darling",
     re.I)
 # Profanity, slurs and sexual words.

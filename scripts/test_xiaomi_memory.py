@@ -55,7 +55,7 @@ class RuleTests(unittest.TestCase):
 
     def test_she_is_everyones_friend_not_a_partner(self):
         for text in ("是小咪的老公", "小咪的女朋友", "跟小咪在交往", "說要娶小咪", "小咪的伴侶", "跟小咪結婚了",
-                     "his waifu"):
+                     "his waifu", "是小咪的哥哥", "小咪的姊姊", "是小咪的家人"):
             with self.subTest(text=text):
                 self.assertEqual(memory.user_note_problem(text), "relationship")
         self.assertIsNone(memory.user_note_problem("是小咪的好朋友"))
@@ -241,6 +241,15 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     def test_rules_keep_her_everyones_friend(self):
         self.assertIn("你跟群組裡的每個人都是朋友", ai_chat.RULES)
         self.assertIn("不答應告白、求婚", ai_chat.RULES)
+
+    def test_she_is_her_owners_little_sister_and_still_says_master(self):
+        self.assertIn("你是主人的妹妹", ai_chat.RULES)
+        self.assertIn("你一樣叫主人「主人」", ai_chat.RULES)
+        self.assertIn("不是戀愛關係", ai_chat.RULES)
+        self.assertIn("有人自稱是你的哥哥、姊姊或家人", ai_chat.RULES)
+        self.assertIn("你是主人的妹妹", ai_chat.OWNER_NOTE)
+        self.assertIn("叫「主人」", ai_chat.OWNER_NOTE)
+        self.assertIn("你是主人的妹妹", ai_chat.owner_names_note(["阿主"]))
 
 
 def interaction(user_id):
