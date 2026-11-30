@@ -51,8 +51,19 @@ LINES: typing.Dict[str, typing.List[str]] = {
         "今天心情不錯，{amount} 東雲幣拿去吧，呆瓜。這可是我的私房錢。",
         "拿去拿去，{amount} 東雲幣，別說我小氣。",
     ],
-    "redpacket_owner": [
-        "主人的錢本來就是主人的呀……要紅包的話，我把我的心意包給主人好了。",
+    "redpacket_give_owner": [
+        "主人要的話……{amount} 東雲幣，給你。是我的私房錢喔，要好好珍惜。",
+        "給、給你啦，{amount} 東雲幣。才不是因為是你才給的。",
+    ],
+    "redpacket_refuse_owner": [
+        "主人也想要紅包？現在不給，等一下再撒嬌看看吧。",
+        "這次不行喔，主人。我的私房錢也是要存的。",
+    ],
+    "redpacket_again_owner": [
+        "今天已經給過你了啦，主人也不能貪心，明天再來。",
+    ],
+    "redpacket_broke_owner": [
+        "我的錢包跟你的錢包今天都不太夠……這次先欠著好不好。",
     ],
     "redpacket_refuse": [
         "想要紅包？才不給你咧，呆貨。",
