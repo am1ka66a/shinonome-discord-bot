@@ -14,10 +14,11 @@ class LocalPreflightTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        (self.root / "requirements.txt").write_text("discord.py==2.3.2\n", encoding="utf-8")
+        (self.root / "requirements.txt").write_text("discord.py==2.7.1\n", encoding="utf-8")
+        (self.root / ".python-version").write_text("3.13\n", encoding="utf-8")
         self.patchers = [patch.object(run_local, "ROOT", self.root),
-                         patch.object(run_local.sys, "version_info", (3, 11, 17)),
-                         patch.object(run_local.importlib.metadata, "version", return_value="2.3.2"),
+                         patch.object(run_local.sys, "version_info", (3, 13, 9)),
+                         patch.object(run_local.importlib.metadata, "version", return_value="2.7.1"),
                          patch.dict(os.environ, {}, clear=True)]
         for patcher in self.patchers:
             patcher.start()
@@ -40,8 +41,14 @@ class LocalPreflightTests(unittest.TestCase):
 
     def test_wrong_dependency_version_is_rejected(self):
         self.env()
-        with patch.object(run_local.importlib.metadata, "version", return_value="2.7.1"), self.assertRaises(ValueError):
+        with patch.object(run_local.importlib.metadata, "version", return_value="2.3.2"), self.assertRaises(ValueError):
             run_local.preflight()
+
+    def test_wrong_python_version_is_rejected(self):
+        self.env()
+        with patch.object(run_local.sys, "version_info", (3, 11, 9)), self.assertRaises(ValueError) as caught:
+            run_local.preflight()
+        self.assertIn("3.13", str(caught.exception))
 
     def test_check_mode_never_connects_to_database(self):
         self.env()

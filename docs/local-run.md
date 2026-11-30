@@ -1,6 +1,6 @@
 # Windows 本機運行
 
-專案已建立 Python 3.11 虛擬環境 `.venv`，套件依 `requirements.txt` 安裝。
+專案使用 Python 3.13 虛擬環境 `.venv`，套件依 `requirements.txt` 安裝。
 請從這份最新專案運行，不要啟動另一份舊版 Cursor 專案。
 
 ## 設定
@@ -62,10 +62,10 @@ MySQL 服務及其資料持續保留在 Railway。
 
 ## 在另一台電腦建立環境
 
-先安裝 Python 3.11，再在專案目錄執行：
+先安裝 Python 3.13，再在專案目錄執行：
 
 ```cmd
-py -3.11 -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 

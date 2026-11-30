@@ -5,8 +5,8 @@
 **東雲幣經濟 × 賭場小遊戲 × 會聊天的吉祥物小咪**
 
 [![Bot tests](https://github.com/am1ka66a/shinonome-discord-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/am1ka66a/shinonome-discord-bot/actions/workflows/tests.yml)
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![discord.py 2.3](https://img.shields.io/badge/discord.py-2.3-5865F2?logo=discord&logoColor=white)
+![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![discord.py 2.7](https://img.shields.io/badge/discord.py-2.7-5865F2?logo=discord&logoColor=white)
 
 [快速開始](#-快速開始) · [賺錢](#-賺東雲幣) · [賭場](#-賭場) · [陣營與搶劫](#-陣營與搶劫) · [小咪](#-小咪) · [維護者](#-給維護者)
 
@@ -136,7 +136,7 @@
 <details>
 <summary><b>技術概要</b></summary>
 
-- Python 3.11、discord.py 2.3.2、MySQL 8
+- Python 3.13、discord.py 2.7.1、MySQL 8
 - 部署在 Railway，只跑一個實例；推送到 `main` 後自動部署
 - 小咪的聊天使用 Anthropic Claude API
 - 管理員指令用 `/adminhelp` 查看
@@ -147,7 +147,7 @@
 <summary><b>本機執行與測試</b></summary>
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env

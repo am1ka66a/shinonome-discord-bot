@@ -10,9 +10,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def required_python() -> tuple:
+    """The Python version deployment and CI use, from .python-version (e.g. "3.13")."""
+    text = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    return tuple(int(part) for part in text.split(".")[:2])
+
+
 def preflight():
-    if sys.version_info[:2] != (3, 11):
-        raise ValueError("請使用專案 .venv 內的 Python 3.11。")
+    required = required_python()
+    if sys.version_info[:2] != required:
+        raise ValueError(f"請使用專案 .venv 內的 Python {'.'.join(map(str, required))}。")
     for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):

@@ -1,11 +1,11 @@
 # 開發與部署版本
 
-請用 Python 3.11 建立虛擬環境，並完整安裝 `requirements.txt`（discord.py 2.3.2）。
+請用 Python 3.13 建立虛擬環境，並完整安裝 `requirements.txt`（discord.py 2.7.1）。
 不要使用另一個專案共用的 Python 套件環境作為上線驗證結果。
 
 執行 `python -m unittest discover -s scripts -p 'test_*.py' -v`，再執行
 `python scripts/smoke_check.py` 及 `python scripts/audit_db_scopes.py`。
-GitHub Actions 會使用 Python 3.11、固定套件版本及一次性的 MySQL 8 測試資料庫。
+GitHub Actions 會使用 Python 3.13（讀取 `.python-version`）、固定套件版本及一次性的 MySQL 8 測試資料庫。
 MySQL 測試只會在明確啟用且資料庫名稱為 `shinonome_test`、主機為本機時執行。
 
 ## 中斷遊戲的處理
@@ -62,7 +62,7 @@ MySQL 測試只會在明確啟用且資料庫名稱為 `shinonome_test`、主機
 
 ## 套件安全檢查
 
-PyMySQL 固定為 1.2.4、cryptography 為 50.0.2、python-dotenv 為 1.2.4。Discord 保留 2.3.2，以既有互動介面與測試驗證相容性。
+PyMySQL 固定為 1.2.4、cryptography 為 50.0.2、python-dotenv 為 1.2.4。discord.py 於 2026-11-30 由 2.3.2 升級到 2.7.1，DBUtils 由 3.1.0 升級到 3.2.0；官方更新紀錄 2.4～2.7 沒有標示破壞性變更，既有互動介面以完整測試驗證。
 參考 [PyMySQL 修補紀錄](https://github.com/PyMySQL/PyMySQL/blob/main/CHANGELOG.md)。CI 每次推送／PR 使用固定版本 pip-audit 檢查整份 requirements 與解析後相依套件，有已知漏洞或檢查不完整即失敗；此掃描不等於完整的程式安全證明。
 
 ## Railway 設定
