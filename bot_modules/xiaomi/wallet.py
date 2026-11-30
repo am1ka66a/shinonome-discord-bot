@@ -10,6 +10,7 @@ import asyncio
 import datetime
 import random
 import re
+import time
 import typing
 
 from bot_modules.xiaomi import lines as xiaomi_lines, repo as xiaomi_repo
@@ -18,6 +19,8 @@ APOLOGY_STEP = 100_000_000
 REDPACKET_CHANCE = 0.20
 REDPACKET_MIN = 50_000
 REDPACKET_MAX = 1_000_000
+# Seconds between one member's asks, so a refusal (which costs nothing) cannot be spammed.
+REDPACKET_COOLDOWN = 60
 _TW = datetime.timezone(datetime.timedelta(hours=8))
 # "紅包" plus a word that asks for one, so a passing mention of red packets is not a request.
 REDPACKET_ASK = re.compile(r"紅包.*[給發要討求來]|[給發要討求來].*紅包")
@@ -41,10 +44,13 @@ class XiaomiWallet:
         self.owner_id = int(owner_id)
         self.logger = logger
         self.notified_level: typing.Optional[int] = None
-        # Who already asked for a red packet today (kept in memory: a restart lets people ask again).
+        # Who already got a red packet today, and when each member last asked
+        # (kept in memory: a restart lets people ask again).
         self.redpacket_day = _tw_day()
-        self.redpacket_asked: typing.Set[int] = set()
+        self.redpacket_won: typing.Set[int] = set()
+        self.redpacket_last_ask: typing.Dict[int, float] = {}
         self.random = random.random
+        self.clock = time.monotonic
 
     @property
     def bot_id(self) -> typing.Optional[int]:
@@ -69,23 +75,36 @@ class XiaomiWallet:
         return True
 
     async def handle_redpacket_request(self, message) -> None:
-        """Each member may ask once a day; 20% of asks get 50,000 to 1,000,000 from 小咪's account."""
+        """20% of asks get 50,000 to 1,000,000 from 小咪's account, at most once a day per member.
+
+        A refusal or a failed payout does not use up the day; asks are spaced by a short cooldown.
+        """
         uid = int(message.author.id)
         channel_id = message.channel.id
         day = _tw_day()
         if day != self.redpacket_day:
-            self.redpacket_day, self.redpacket_asked = day, set()
+            self.redpacket_day, self.redpacket_won = day, set()
+            self.redpacket_last_ask.clear()
         if uid == self.owner_id:
             kind, fields = "redpacket_owner", {}
-        elif uid in self.redpacket_asked:
+        elif uid in self.redpacket_won:
             kind, fields = "redpacket_again", {}
         else:
-            self.redpacket_asked.add(uid)
+            now = self.clock()
+            last = self.redpacket_last_ask.get(uid)
+            if last is not None and now - last < REDPACKET_COOLDOWN:
+                try:
+                    await message.add_reaction("⏳")
+                except Exception:
+                    pass
+                return
+            self.redpacket_last_ask[uid] = now
             if self.random() >= REDPACKET_CHANCE:
                 kind, fields = "redpacket_refuse", {}
             else:
                 amount = random.randint(REDPACKET_MIN, REDPACKET_MAX)
                 if await self.give(uid, amount, channel_id):
+                    self.redpacket_won.add(uid)
                     kind, fields = "redpacket_give", {"amount": f"{amount:,}"}
                 else:
                     kind, fields = "redpacket_broke", {}
