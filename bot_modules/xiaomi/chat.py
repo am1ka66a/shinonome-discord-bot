@@ -274,6 +274,19 @@ def image_attachments(message, limit: int) -> list:
     return found
 
 
+def sniff_image_type(data: bytes) -> typing.Optional[str]:
+    """The real image type from the file's first bytes; Discord's content type can be wrong."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def image_block(media_type: str, data: bytes) -> dict:
     return {"type": "image",
             "source": {"type": "base64", "media_type": media_type, "data": base64.b64encode(data).decode("ascii")}}
@@ -537,9 +550,15 @@ class AIChat:
         blocks = []
         for att in image_attachments(message, self.settings.max_images):
             try:
-                blocks.append(image_block(image_media_type(att), await att.read()))
+                data = await att.read()
             except Exception:
                 self.logger.warning("AI 聊天下載圖片失敗，略過 %s", getattr(att, "filename", "?"))
+                continue
+            media_type = sniff_image_type(data)
+            if media_type is None:
+                self.logger.warning("AI 聊天認不出圖片格式，略過 %s", getattr(att, "filename", "?"))
+                continue
+            blocks.append(image_block(media_type, data))
         return blocks
 
     async def _send(self, message, text: str) -> None:
