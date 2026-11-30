@@ -7,6 +7,7 @@ from .russian_roulette import register_russian_roulette_commands
 from .social import register_social_commands
 from .stats import register_stats_commands
 from .wanted import register_wanted_commands
+from .xiaomi_memory import register_xiaomi_memory_commands
 
 __all__ = [
     "register_blackjack_commands",
@@ -18,4 +19,5 @@ __all__ = [
     "register_russian_roulette_commands",
     "register_stats_commands",
     "register_wanted_commands",
+    "register_xiaomi_memory_commands",
 ]
