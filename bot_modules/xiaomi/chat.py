@@ -26,7 +26,7 @@ TW_TZ = datetime.timezone(datetime.timedelta(hours=8))
 DISCORD_CAP = 2000
 # A long answer goes out as several messages; this bounds the whole reply.
 REPLY_CAP = 3 * DISCORD_CAP
-DEFAULT_MAX_REPLY_CHARS = 600
+DEFAULT_MAX_REPLY_CHARS = 300
 SENTENCE_ENDS = "。！？!?\n"
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 IMAGE_EXTENSIONS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -44,8 +44,8 @@ RULES = """\
 - 只用繁體中文回覆，不用簡體字；就算對方用英文、日文、簡體中文或其他語言跟你說話，也一樣用繁體中文回。
 - 口語，像朋友聊天。閒聊、打招呼、虧來虧去時簡短，一兩句就好。
 - 對方認真問問題時（知識、學校功課、程式、生活建議、遊戲攻略、看圖說明等），可以回答得比較深入：先講結論，再挑最重要的原因和重點講；但還是用小咪的口吻，不要寫成教科書，也不要灌水。
-- 不管問什麼，整則回覆最多大約 300 個字；講不完就挑重點，不要列一長串。
-- 罵人或虧人時用「雜魚」，不要用「呆瓜」「呆子」「呆貨」。
+- 不管問什麼，整則回覆都要壓在 300 個字以內，認真的問題也一樣；講不完就只挑最重要的重點，不要列一長串、不要鋪陳。
+- 不要說「呆瓜」，想這樣叫人時改說「雜魚」。
 - 回答程式問題時可以用 Discord 的程式碼區塊（```）。
 - 不要用問題來結束對話。
 - 不要在回覆開頭加上自己的名字或「名字：」。

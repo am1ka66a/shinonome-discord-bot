@@ -179,8 +179,8 @@ class PromptTests(unittest.TestCase):
 
     def test_rules_ask_for_short_replies_and_zako(self):
         text = ai_chat.build_system("")[0]["text"]
-        self.assertIn("整則回覆最多大約 300 個字", text)
-        self.assertIn("罵人或虧人時用「雜魚」", text)
+        self.assertIn("整則回覆都要壓在 300 個字以內", text)
+        self.assertIn("不要說「呆瓜」，想這樣叫人時改說「雜魚」", text)
 
     def test_rules_allow_deeper_answers_but_keep_safety(self):
         text = ai_chat.build_system("")[0]["text"]
