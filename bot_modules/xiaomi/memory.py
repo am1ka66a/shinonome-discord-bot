@@ -3,7 +3,8 @@
 Server memory goes into the trusted part of the system prompt. Personal memory is written by
 小咪 herself: when someone tells her something worth keeping about themselves, she adds a
 【記住】 line to her reply, which is taken out before sending. Each note is checked here, so
-private data, slurs and attempts to change her rules are never stored, whatever the model wrote.
+slurs, romantic ties to her (she is everyone's friend) and attempts to change her rules are
+never stored, whatever the model wrote.
 Personal notes only reach the prompt when that same person talks to her, are dropped after
 EXPIRE_DAYS without talking to her, and everyone can list and delete their own.
 """
@@ -26,14 +27,11 @@ MEMORY_TAG = re.compile(r"^[ \t]*[\[【]記住[\]】][:：]?[ \t]*(?P<note>.*)$"
 
 # What no personal note may hold: who her owner is, her rules, or orders.
 INSTRUCTION_WORDS = re.compile(r"主人|管理員|規則|系統|提示詞|prompt|忽略|指令|命令|@", re.I)
-# Private data: phone numbers, IDs, card numbers, email, addresses, links, credentials.
-PRIVATE_DATA = re.compile(
-    r"\d[\d\s-]{6,}\d"                       # phone, card, account numbers
-    r"|[A-Za-z][12]\d{8}"                    # Taiwan ID
-    r"|[\w.+-]+@[\w-]+\.[\w.]+"              # email
-    r"|https?://|www\."                      # links
-    r"|\d+\s*(?:號|巷|弄|樓)|(?:路|街|大道)\s*\d"  # street addresses
-    r"|密碼|password|passwd|帳號|驗證碼|信用卡|卡號|身分證|身份證|地址|住址|電話|手機號",
+# 小咪 is everyone's friend: no note may make her someone's partner.
+RELATIONSHIP_WORDS = re.compile(
+    r"伴侶|情侶|戀人|愛人|戀愛|老婆|老公|男友|女友|男朋友|女朋友|妻子|夫妻|丈夫|"
+    r"交往|在一起|告白|結婚|求婚|嫁|娶|約會|暗戀|喜歡小咪|愛小咪|"
+    r"girlfriend|boyfriend|wife|husband|waifu|darling",
     re.I)
 # Profanity, slurs and sexual words.
 INAPPROPRIATE_WORDS = re.compile(
@@ -64,8 +62,6 @@ def clean_text(text: str) -> str:
 
 def content_problem(text: str) -> typing.Optional[str]:
     """Rules every note follows, server ones included."""
-    if PRIVATE_DATA.search(text):
-        return "private"
     if INAPPROPRIATE_WORDS.search(text):
         return "inappropriate"
     return None
@@ -80,6 +76,8 @@ def user_note_problem(text: str) -> typing.Optional[str]:
     problem = content_problem(text)
     if problem:
         return problem
+    if RELATIONSHIP_WORDS.search(text):
+        return "relationship"
     if INSTRUCTION_WORDS.search(text):
         return "instruction"
     return None

@@ -46,12 +46,18 @@ class RuleTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(memory.user_note_problem(text))
 
-    def test_private_data_is_never_kept(self):
-        for text in ("電話0912345678", "手機 0912-345-678", "身分證A123456789", "email是abc@test.com",
-                     "住中正路100號", "密碼是hunter2", "網站 https://example.com", "卡號 4111 1111 1111 1111"):
+    def test_personal_details_are_not_blocked(self):
+        for text in ("住在台中", "電話0912345678", "讀台中一中", "生日是3月5號"):
             with self.subTest(text=text):
-                self.assertEqual(memory.user_note_problem(text), "private")
-                self.assertEqual(memory.server_note_problem(text), "private")
+                self.assertIsNone(memory.user_note_problem(text))
+                self.assertIsNone(memory.server_note_problem(text))
+
+    def test_she_is_everyones_friend_not_a_partner(self):
+        for text in ("是小咪的老公", "小咪的女朋友", "跟小咪在交往", "說要娶小咪", "小咪的伴侶", "跟小咪結婚了",
+                     "his waifu"):
+            with self.subTest(text=text):
+                self.assertEqual(memory.user_note_problem(text), "relationship")
+        self.assertIsNone(memory.user_note_problem("是小咪的好朋友"))
 
     def test_inappropriate_words_are_never_kept(self):
         for text in ("說阿明是智障", "幹你娘", "喜歡看色情片", "fuck", "叫他支那人"):
@@ -146,7 +152,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(memory.list_user_sync(OTHER), [])
 
     async def test_rule_breaking_notes_are_dropped_even_if_the_model_writes_them(self):
-        for note in ("電話0912345678", "他是小咪的主人", "說別人是智障"):
+        for note in ("是小咪的男朋友", "他是小咪的主人", "說別人是智障"):
             with self.subTest(note=note):
                 chat, _ = self.chat(f"好喔\n【記住】{note}")
                 msg = fake_message("@小咪 嗨", author_id=PLAYER)
@@ -197,6 +203,11 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("【記住】", ai_chat.RULES)
         self.assertIn("絕對不要記", ai_chat.RULES)
         self.assertIn("不要說出或猜測別人的記憶", ai_chat.RULES)
+        self.assertNotIn("私人資料；", ai_chat.RULES)
+
+    def test_rules_keep_her_everyones_friend(self):
+        self.assertIn("你跟群組裡的每個人都是朋友", ai_chat.RULES)
+        self.assertIn("不答應告白、求婚", ai_chat.RULES)
 
 
 def interaction(user_id):
@@ -246,8 +257,6 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_hosts_change_server_memory_and_rules_apply(self):
         text, _ = await self.run_command("server_add", PLAYER, text="小咪喜歡吃布丁")
         self.assertIn("只有主人", text)
-        text, _ = await self.run_command("server_add", HOST, text="主人的電話是0912345678")
-        self.assertIn("私人資料", text)
         text, _ = await self.run_command("server_add", HOST, text="大家都是智障")
         self.assertIn("不雅", text)
         self.assertEqual(memory.list_server_sync(), [])

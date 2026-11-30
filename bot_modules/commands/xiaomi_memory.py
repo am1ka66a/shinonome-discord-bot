@@ -43,7 +43,7 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
             return
         about = (f"小咪會在跟你聊天時自己記下關於你的事，最多 {memory.USER_MAX_ITEMS} 件，"
                  f"記滿會忘掉最舊的；{memory.EXPIRE_DAYS} 天沒跟她說話就會全部忘記。\n"
-                 "私人資料（電話、地址、證件、帳密等）和不當內容不會被記住。")
+                 "不雅內容、戀愛關係（小咪跟大家都是朋友）和要她改規則的話不會被記住。")
         if not notes:
             text = f"小咪還沒記住你任何事。\n\n{about}"
         else:
@@ -79,8 +79,7 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
         if problem in ("empty", "too_long"):
             return await interaction_send(interaction, f"請輸入 1～{memory.SERVER_ITEM_CHARS} 個字。", ephemeral=True)
         if problem:
-            reason = "私人資料（電話、地址、證件、帳密、連結等）" if problem == "private" else "髒話、歧視或不雅的字眼"
-            return await interaction_send(interaction, f"伺服器記憶不能包含{reason}。", ephemeral=True)
+            return await interaction_send(interaction, "伺服器記憶不能包含髒話、歧視或不雅的字眼。", ephemeral=True)
         ok, count = await _run(interaction, memory.add_server_sync, note, interaction.user.id)
         if not ok:
             return
