@@ -245,12 +245,10 @@ class AsyncRegressions(unittest.IsolatedAsyncioTestCase):
 
     async def test_roulette_accept_double_click_deducts_once(self):
         russian_roulette.register_russian_roulette_commands(self.bot, self.ctx)
-        command = self.bot.tree.get_command('russian_roulette').get_command('duel')
-        classes = inspect.getclosurevars(command.callback).nonlocals
-        match = classes['RrMatch'](match_id='test', mode='duel', guild_id=1,
+        match = self.bot.russian_roulette.Match(match_id='test', mode='duel', guild_id=1,
             channel_id=1, bet_base=100, participant_ids=[1, 2], stakes={1: 100},
             challenger_id=1, opponent_id=2)
-        view = classes['RrInviteView'](match)
+        view = russian_roulette.views.RrInviteView(match)
         match.view = view
         async def debit(*args, **kwargs):
             await asyncio.sleep(0.01)
