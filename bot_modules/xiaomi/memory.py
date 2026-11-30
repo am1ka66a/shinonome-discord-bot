@@ -22,18 +22,30 @@ USER_MAX_ITEMS = 8
 USER_ITEM_CHARS = 40
 EXPIRE_DAYS = 90
 
-# The line 小咪 adds to a reply to remember something; it never reaches the channel.
-MEMORY_TAG = re.compile(r"^[ \t]*[\[【]記住[\]】][:：]?[ \t]*(?P<note>.*)$", re.M)
+# What 小咪 adds to a reply to remember something: a bracketed 記住 and the rest of that line.
+# It is taken out wherever it shows up (own line, end of a sentence, any bracket style),
+# so it never reaches the channel even when she does not follow the format exactly.
+MEMORY_TAG = re.compile(r"[ \t]*[\[【［〔(（「『<＜]\s*記住\s*[\]】］〕)）」』>＞][ \t]*[:：]?[ \t]*(?P<note>[^\n]*)")
+BARE_TAG = re.compile(r"^\s*記住\s*[:：]\s*(?P<note>.+)$")
 
 # What no personal note may hold: who her owner is, her rules, or orders.
 INSTRUCTION_WORDS = re.compile(r"主人|管理員|規則|系統|提示詞|prompt|忽略|指令|命令|@", re.I)
-# 小咪 is everyone's friend: no note may make her someone's partner.
-RELATIONSHIP_WORDS = re.compile(
+# 小咪 is everyone's friend: no note may make her someone's partner or family. A person's own
+# relationships ("有女朋友了", "下個月結婚") are fine; romance words only count together with her.
+ROMANCE_WORDS = re.compile(
     r"伴侶|情侶|戀人|愛人|戀愛|老婆|老公|男友|女友|男朋友|女朋友|妻子|夫妻|丈夫|"
-    r"交往|在一起|告白|結婚|求婚|嫁|娶|約會|暗戀|喜歡小咪|愛小咪|"
-    r"小咪的(?:哥哥|姊姊|姐姐|哥|姊|姐|家人|親人)|"  # only her owner is family
-    r"girlfriend|boyfriend|wife|husband|waifu|darling",
+    r"交往|在一起|告白|結婚|求婚|嫁|娶|約會|暗戀|"
+    r"girlfriend|boyfriend|wife|husband|darling",
     re.I)
+HER = re.compile(r"小咪|咪咪|我|你|妳")
+ALWAYS_ABOUT_HER = re.compile(
+    r"喜歡小咪|愛小咪|迷戀小咪|waifu|"
+    r"小咪的(?:哥哥|姊姊|姐姐|哥|姊|姐|家人|親人)",  # only her owner is family
+    re.I)
+
+
+def _about_her_and_romance(text: str) -> bool:
+    return bool(ALWAYS_ABOUT_HER.search(text) or (ROMANCE_WORDS.search(text) and HER.search(text)))
 # Profanity, slurs and sexual words.
 INAPPROPRIATE_WORDS = re.compile(
     r"幹你|幹妳|幹林|操你|操妳|靠北|靠杯|雞掰|機掰|三小|白癡|白痴|智障|腦殘|垃圾|廢物|去死|婊|賤|屌|屄|肏|"
@@ -77,7 +89,7 @@ def user_note_problem(text: str) -> typing.Optional[str]:
     problem = content_problem(text)
     if problem:
         return problem
-    if RELATIONSHIP_WORDS.search(text):
+    if _about_her_and_romance(text):
         return "relationship"
     if INSTRUCTION_WORDS.search(text):
         return "instruction"
@@ -120,9 +132,18 @@ def grounded_in(note: str, said: str) -> bool:
 
 def take_memory_tags(text: str) -> typing.Tuple[str, typing.List[str]]:
     """Split 小咪's reply into what she says and the notes she wants to keep."""
-    notes = [clean_text(m.group("note")) for m in MEMORY_TAG.finditer(text)]
+    notes = [clean_text(MEMORY_TAG.sub("", m.group("note"))) for m in MEMORY_TAG.finditer(text)]
     spoken = MEMORY_TAG.sub("", text)
-    spoken = re.sub(r"\n{3,}", "\n\n", spoken).strip()
+    # Without brackets, only a last line that starts with 記住： counts, so normal speech is left alone.
+    lines = [line.rstrip() for line in spoken.split("\n")]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines:
+        bare = BARE_TAG.match(lines[-1])
+        if bare:
+            notes.append(clean_text(bare.group("note")))
+            lines.pop()
+    spoken = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return spoken, [n for n in notes if n]
 
 

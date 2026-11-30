@@ -47,6 +47,11 @@ class RuleTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(memory.user_note_problem(text))
 
+    def test_a_persons_own_relationships_can_be_remembered(self):
+        for text in ("有女朋友了", "下個月結婚", "跟男朋友交往三年", "老婆是護理師"):
+            with self.subTest(text=text):
+                self.assertIsNone(memory.user_note_problem(text))
+
     def test_personal_details_are_not_blocked(self):
         for text in ("住在台中", "電話0912345678", "讀台中一中", "生日是3月5號"):
             with self.subTest(text=text):
@@ -97,6 +102,24 @@ class RuleTests(unittest.TestCase):
         spoken, notes = memory.take_memory_tags("嗨\n[記住]：在玩原神\n【記住】")
         self.assertEqual((spoken, notes), ("嗨", ["在玩原神"]))
         self.assertEqual(memory.take_memory_tags("沒有要記的"), ("沒有要記的", []))
+
+    def test_a_tag_is_never_sent_whatever_its_shape(self):
+        cases = {
+            "好啊阿明【記住】喜歡人家叫他阿明": ("好啊阿明", ["喜歡人家叫他阿明"]),
+            "好啊。 (記住) 在玩原神": ("好啊。", ["在玩原神"]),
+            "好啊。\n「記住」：討厭香菜": ("好啊。", ["討厭香菜"]),
+            "好啊。\n［ 記住 ］在玩原神\n\n": ("好啊。", ["在玩原神"]),
+            "好啊。\n記住：在玩原神": ("好啊。", ["在玩原神"]),
+            "好\n【記住】在玩原神【記住】討厭香菜": ("好", ["在玩原神"]),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(memory.take_memory_tags(text), expected)
+
+    def test_saying_remember_in_normal_speech_is_left_alone(self):
+        for text in ("要記住每天簽到喔", "記住：先簽到再玩。\n不然會後悔", "我會記住的"):
+            with self.subTest(text=text):
+                self.assertEqual(memory.take_memory_tags(text), (text, []))
 
 
 class RepoTests(unittest.TestCase):

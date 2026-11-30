@@ -207,6 +207,14 @@ class ChatLimiter:
         self.used_today = 0
         self.last_call: typing.Dict[int, float] = {}
 
+    def restore(self, day: str, used: int) -> None:
+        """Carry over today's count saved before a restart; another day's count is ignored."""
+        if day == self.today():
+            if day != self.day:
+                self.day, self.used_today = day, 0
+                self.last_call.clear()
+            self.used_today = max(self.used_today, int(used))
+
     def try_acquire(self, user_id: int) -> typing.Optional[str]:
         """Record a call and return None, or return "cooldown" / "daily" and record nothing."""
         day = self.today()
@@ -487,6 +495,8 @@ class AIChat:
         self.settings = settings
         # The memory module (bot_modules.xiaomi.memory), or None to run without memory.
         self.memory = memory
+        # bot_modules.xiaomi.daily_state, so a deploy does not reset today's count; None keeps it in memory.
+        self.daily_store = None
         self.logger = logger
         # balance_lookup(user_ids) -> (balances by user id, top of the balance board); blocking, read only.
         self.balance_lookup = balance_lookup
@@ -612,6 +622,27 @@ class AIChat:
             blocks.append(image_block(media_type, data))
         return blocks
 
+    async def _save_daily(self) -> None:
+        if self.daily_store is None:
+            return
+        try:
+            await asyncio.to_thread(self.daily_store.save_ai_used_sync, self.limiter.day, self.limiter.used_today)
+        except Exception:
+            self.logger.exception("AI 聊天今日次數存檔失敗（這次重啟前仍有效）")
+
+    async def restore_daily(self) -> None:
+        """After a restart, carry on from today's saved count instead of starting from zero."""
+        if self.daily_store is None:
+            return
+        day = self.limiter.today()
+        try:
+            used = await asyncio.to_thread(self.daily_store.load_ai_used_sync, day)
+        except Exception:
+            self.logger.exception("讀取 AI 聊天今日次數失敗")
+            return
+        self.limiter.restore(day, used)
+        self._sync_day()
+
     async def _memories(self, author_id: int) -> typing.Tuple[typing.List[str], typing.List[str]]:
         """(server notes, the speaker's own notes); empty when there is no memory or the lookup fails."""
         if self.memory is None:
@@ -664,6 +695,7 @@ class AIChat:
             self.refused_ids.append(message.id)
             await self._react(message, "⏳" if refused == "cooldown" else "💤")
             return
+        await self._save_daily()
         self.in_flight.add(message.id)
         try:
             async with self.semaphore:
@@ -759,4 +791,7 @@ def create_ai_chat(logger) -> typing.Optional[AIChat]:
                 settings.model, settings.daily_limit, settings.user_cooldown_seconds)
     from bot_modules import user_repo
     from bot_modules.xiaomi import memory
-    return AIChat(settings, logger=logger, balance_lookup=user_repo.fetch_ai_balances, memory=memory)
+    from bot_modules.xiaomi import daily_state
+    chat = AIChat(settings, logger=logger, balance_lookup=user_repo.fetch_ai_balances, memory=memory)
+    chat.daily_store = daily_state
+    return chat

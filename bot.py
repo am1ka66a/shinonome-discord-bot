@@ -233,6 +233,8 @@ _relay_handlers = relay.register_relay(
 
 bot.ai_chat = ai_chat.create_ai_chat(logger)
 bot.xiaomi = XiaomiWallet(bot, owner_id=config.XIAOMI_SPONSOR_ID, logger=logger)
+from bot_modules.xiaomi import daily_state as _xiaomi_daily_state
+bot.xiaomi.daily_store = _xiaomi_daily_state
 if bot.ai_chat is not None:
     from bot_modules.xiaomi import wallet as _xiaomi_wallet
     bot.ai_chat.redpacket_handler = bot.xiaomi.handle_redpacket_request
@@ -296,6 +298,10 @@ async def xiaomi_wallet_task():
     await bot._db_ready_event.wait()
     await bot.wait_until_ready()
     await bot.xiaomi.prime()  # only 100M steps passed from now on get an apology
+    # Today's red packet winners and AI chat count survive a deploy.
+    await bot.xiaomi.restore_daily()
+    if bot.ai_chat is not None:
+        await bot.ai_chat.restore_daily()
     await asyncio.Event().wait()
 
 

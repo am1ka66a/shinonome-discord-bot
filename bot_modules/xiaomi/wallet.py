@@ -56,11 +56,13 @@ class XiaomiWallet:
         self.owner_id = int(owner_id)
         self.logger = logger
         self.notified_level: typing.Optional[int] = None
-        # Who already got a red packet today, and when each member last asked
-        # (kept in memory: a restart lets people ask again).
+        # Who already got a red packet today (also saved through daily_store, so a deploy
+        # does not let them win again), and when each member last asked (memory only).
         self.redpacket_day = _tw_day()
         self.redpacket_won: typing.Set[int] = set()
         self.redpacket_last_ask: typing.Dict[int, float] = {}
+        # bot_modules.xiaomi.daily_state, or None to keep today's winners in memory only.
+        self.daily_store = None
         self.random = random.random
         self.clock = time.monotonic
 
@@ -118,6 +120,7 @@ class XiaomiWallet:
                 amount = random.randint(REDPACKET_MIN, REDPACKET_MAX)
                 if await self.give(uid, amount, channel_id):
                     self.redpacket_won.add(uid)
+                    await self._save_winner(day, uid)
                     kind, fields = "redpacket_give", {"amount": f"{amount:,}"}
                 else:
                     kind, fields = "redpacket_broke", {}
@@ -148,6 +151,27 @@ class XiaomiWallet:
             self.logger.exception("查詢小咪用掉主人多少錢失敗")
             return None
         return max(0, -net)
+
+    async def _save_winner(self, day: str, uid: int) -> None:
+        if self.daily_store is None:
+            return
+        try:
+            await asyncio.to_thread(self.daily_store.add_redpacket_winner_sync, day, uid)
+        except Exception:
+            self.logger.exception("小咪紅包得主存檔失敗 user=%s（這次重啟前仍有效）", uid)
+
+    async def restore_daily(self) -> None:
+        """After a restart, bring back who already got a red packet today."""
+        if self.daily_store is None:
+            return
+        day = _tw_day()
+        try:
+            won = await asyncio.to_thread(self.daily_store.load_redpacket_winners_sync, day)
+        except Exception:
+            self.logger.exception("讀取今天的小咪紅包得主失敗")
+            return
+        if day == self.redpacket_day:
+            self.redpacket_won |= won
 
     async def prime(self) -> None:
         """Remember how far her spending already is, so only new 100M steps get an apology."""

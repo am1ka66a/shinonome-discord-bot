@@ -134,8 +134,19 @@ def register_fun_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 "`/cooldowns` — 查看各指令冷卻\n"
                 "`/profile` — 玩家名片\n"
                 "`/rank` — 我的全站名次\n"
-                "`/xiaomi` — 查看小咪的錢包\n"
-                "`/xiaomi_memory` — 小咪記得你的事（可查看、刪除）"
+                "`/xiaomi` — 查看小咪的錢包"
+            ),
+            inline=False,
+        )
+        emb.add_field(
+            name="🐱 小咪與記憶",
+            value=(
+                "在開放的頻道 @小咪 就能跟她聊天。\n"
+                "**她會記住你跟她說過的事**（例如稱呼、興趣、在玩的遊戲），之後聊天會用到；"
+                "這些記憶只在你跟她說話時使用，不會告訴別人。\n"
+                "`/xiaomi_memory list` — 查看小咪記得你的哪些事（只有你看得到）\n"
+                "`/xiaomi_memory forget` — 刪除一件或全部\n"
+                "90 天沒跟她說話，記憶會自動刪除；不想被記住的事，不要告訴她就好。"
             ),
             inline=False,
         )
