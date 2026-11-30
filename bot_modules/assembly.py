@@ -12,12 +12,14 @@ from bot_modules.commands import (
     register_social_commands,
     register_stats_commands,
     register_wanted_commands,
+    register_xiaomi_memory_commands,
 )
 
 
 def register_all_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
     """集中註冊 admin / economy / fun / stats / wanted / 賭場指令。"""
     register_admin_audit_commands(bot, ctx)
+    register_xiaomi_memory_commands(bot, ctx)
     register_admin_commands(
         bot,
         {

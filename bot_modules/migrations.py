@@ -157,8 +157,14 @@ def reconcile_tables(c):
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
 
 
+def xiaomi_memory_table(c):
+    """小咪's server memory and each person's own notes."""
+    from bot_modules.xiaomi.memory import init_memory_table
+    init_memory_table(c)
+
+
 MIGRATIONS = ((1, baseline_schema), (2, maintenance_tables), (3, audit_indexes), (4, startup_grant_flag),
-              (5, reconcile_tables))
+              (5, reconcile_tables), (6, xiaomi_memory_table))
 
 
 def run_migrations(conn):
