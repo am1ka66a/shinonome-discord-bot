@@ -135,7 +135,7 @@ def register_fun_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 "`/profile` — 玩家名片\n"
                 "`/rank` — 我的全站名次\n"
                 "`/xiaomi` — 查看小咪的錢包\n"
-                "`/xiaomi_memory` — 小咪記得你的事（可查看、新增、刪除）"
+                "`/xiaomi_memory` — 小咪記得你的事（可查看、刪除）"
             ),
             inline=False,
         )

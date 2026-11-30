@@ -41,31 +41,14 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
         ok, notes = await _run(interaction, memory.list_user_sync, interaction.user.id)
         if not ok:
             return
+        about = (f"小咪會在跟你聊天時自己記下關於你的事，最多 {memory.USER_MAX_ITEMS} 件，"
+                 f"記滿會忘掉最舊的；{memory.EXPIRE_DAYS} 天沒跟她說話就會全部忘記。\n"
+                 "私人資料（電話、地址、證件、帳密等）和不當內容不會被記住。")
         if not notes:
-            text = "小咪還沒記住你任何事。\n對她說「小咪記住我…」或用 `/xiaomi_memory add`。"
+            text = f"小咪還沒記住你任何事。\n\n{about}"
         else:
-            text = memory.format_list(notes) + f"\n\n最多 {memory.USER_MAX_ITEMS} 件；用 `/xiaomi_memory forget` 刪除。"
+            text = f"{memory.format_list(notes)}\n\n{about}\n用 `/xiaomi_memory forget` 刪除。"
         await _reply(interaction, "🧠 小咪記得你的事", text)
-
-    @group.command(name="add", description="請小咪記住一件關於你的事")
-    @app_commands.describe(text=f"例如：叫我阿明、我是學生（{memory.USER_ITEM_CHARS} 字以內）")
-    async def add_mine(interaction: discord.Interaction, text: str):
-        note = memory.clean_text(text)
-        problem = memory.user_note_problem(note)
-        if problem == "too_long":
-            return await interaction_send(interaction, f"太長了，請在 {memory.USER_ITEM_CHARS} 個字以內。", ephemeral=True)
-        if problem == "forbidden":
-            return await interaction_send(interaction, "這段內容不能記，例如主人、規則、指令或 @ 別人。", ephemeral=True)
-        if problem:
-            return await interaction_send(interaction, "請輸入要記住的內容。", ephemeral=True)
-        ok, count = await _run(interaction, memory.add_user_sync, interaction.user.id, note)
-        if not ok:
-            return
-        if count is None:
-            return await interaction_send(
-                interaction, f"已經記滿 {memory.USER_MAX_ITEMS} 件了，請先用 `/xiaomi_memory forget` 刪掉一件。",
-                ephemeral=True)
-        await _reply(interaction, "🧠 記住了", f"「{note}」\n目前記得你 {count} 件事。")
 
     @group.command(name="forget", description="讓小咪忘記你的某件事，或全部忘記")
     @app_commands.describe(number="要刪的編號（看 /xiaomi_memory list）；留空就全部忘記")
@@ -92,8 +75,12 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
         if not await _hosts_only(interaction):
             return
         note = memory.clean_text(text)
-        if not note or len(note) > memory.SERVER_ITEM_CHARS:
+        problem = memory.server_note_problem(note)
+        if problem in ("empty", "too_long"):
             return await interaction_send(interaction, f"請輸入 1～{memory.SERVER_ITEM_CHARS} 個字。", ephemeral=True)
+        if problem:
+            reason = "私人資料（電話、地址、證件、帳密、連結等）" if problem == "private" else "髒話、歧視或不雅的字眼"
+            return await interaction_send(interaction, f"伺服器記憶不能包含{reason}。", ephemeral=True)
         ok, count = await _run(interaction, memory.add_server_sync, note, interaction.user.id)
         if not ok:
             return
