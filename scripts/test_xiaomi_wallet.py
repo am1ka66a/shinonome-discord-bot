@@ -150,15 +150,40 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.wallet.give.await_count, 1)
         self.assertIn(again.reply.await_args.args[0], xiaomi_lines.LINES["redpacket_again"])
 
-    async def test_red_packet_refusal_counts_as_todays_ask(self):
+    async def test_red_packet_refusal_does_not_use_up_the_day_but_has_a_cooldown(self):
+        now = [0.0]
+        self.wallet.clock = lambda: now[0]
         self.wallet.give = AsyncMock(return_value=True)
         self.wallet.random = lambda: 0.5          # over 20%: she refuses
-        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        refused = self.redpacket_message()
+        await self.wallet.handle_redpacket_request(refused)
+        self.assertIn(refused.reply.await_args.args[0], xiaomi_lines.LINES["redpacket_refuse"])
         self.wallet.random = lambda: 0.0
-        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        now[0] = 30                               # still cooling down: only a reaction
+        early = self.redpacket_message()
+        early.add_reaction = AsyncMock()
+        await self.wallet.handle_redpacket_request(early)
+        early.add_reaction.assert_awaited_once_with("⏳")
+        early.reply.assert_not_awaited()
         self.wallet.give.assert_not_awaited()
+        now[0] = 61                               # after the cooldown the refusal did not count
+        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        self.wallet.give.assert_awaited_once()
+
+    async def test_failed_payout_does_not_use_up_the_day(self):
+        now = [0.0]
+        self.wallet.clock = lambda: now[0]
+        self.wallet.random = lambda: 0.0
+        self.wallet.give = AsyncMock(return_value=False)
+        await self.wallet.handle_redpacket_request(self.redpacket_message())
+        self.wallet.give = AsyncMock(return_value=True)
+        now[0] = 100
+        later = self.redpacket_message()
+        await self.wallet.handle_redpacket_request(later)
+        self.assertIn(later.reply.await_args.args[0][:2], [line[:2] for line in xiaomi_lines.LINES["redpacket_give"]])
 
     async def test_red_packet_when_short_and_when_owner_asks(self):
+        self.wallet.clock = lambda: 0.0
         self.wallet.give = AsyncMock(return_value=False)
         self.wallet.random = lambda: 0.0
         short = self.redpacket_message()
