@@ -189,7 +189,22 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         short = self.redpacket_message()
         await self.wallet.handle_redpacket_request(short)
         self.assertIn(short.reply.await_args.args[0], xiaomi_lines.LINES["redpacket_broke"])
-        await self.wallet.handle_redpacket_request(self.redpacket_message(OWNER))
+        owner = self.redpacket_message(OWNER)
+        await self.wallet.handle_redpacket_request(owner)
+        self.assertEqual(self.wallet.give.await_count, 2)     # the owner can ask too
+        self.assertIn(owner.reply.await_args.args[0], xiaomi_lines.LINES["redpacket_broke_owner"])
+
+    async def test_owner_wins_once_a_day_with_own_lines(self):
+        self.wallet.clock = lambda: 0.0
+        self.wallet.give = AsyncMock(return_value=True)
+        self.wallet.random = lambda: 0.0
+        first = self.redpacket_message(OWNER)
+        await self.wallet.handle_redpacket_request(first)
+        self.assertEqual(self.wallet.give.await_args.args[0], OWNER)
+        self.assertIn("東雲幣", first.reply.await_args.args[0])
+        again = self.redpacket_message(OWNER)
+        await self.wallet.handle_redpacket_request(again)
+        self.assertIn(again.reply.await_args.args[0], xiaomi_lines.LINES["redpacket_again_owner"])
         self.assertEqual(self.wallet.give.await_count, 1)
 
     async def test_give_tops_up_first_then_pays_from_her_account(self):
@@ -203,9 +218,14 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
 
     def test_red_packet_request_wording(self):
         ask = xiaomi_wallet.is_redpacket_request
-        self.assertTrue(ask("小咪給我紅包"))
-        self.assertTrue(ask("紅包發一個來"))
-        self.assertFalse(ask("昨天那個紅包好好笑"))
+        for text in ("小咪給我紅包", "紅包發一個來", "發個紅包", "給我一個大紅包", "我要紅包", "求紅包",
+                     "討個紅包", "紅包拿來", "紅包呢", "紅包快給我", "可以給我紅包嗎", "來個紅包吧",
+                     "小咪發紅包給我"):
+            self.assertTrue(ask(text), text)
+        for text in ("昨天那個紅包好好笑", "紅包要怎麼玩", "紅包是什麼", "發紅包的規則", "紅包機率多少",
+                     "我昨天發紅包給阿明", "我發了紅包", "你發紅包給阿明好不好", "紅包好難搶",
+                     "我要去搶阿明的紅包了", "小咪你今天發了幾個紅包"):
+            self.assertFalse(ask(text), text)
 
     def test_preset_lines_fill_in_and_win_lines_ping_the_loser(self):
         fields = {"loser": "<@3>", "owner": "<@1>", "giver": "<@4>", "amount": "100,000,000"}

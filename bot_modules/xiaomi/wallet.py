@@ -22,12 +22,24 @@ REDPACKET_MAX = 1_000_000
 # Seconds between one member's asks, so a refusal (which costs nothing) cannot be spammed.
 REDPACKET_COOLDOWN = 60
 _TW = datetime.timezone(datetime.timedelta(hours=8))
-# "紅包" plus a word that asks for one, so a passing mention of red packets is not a request.
-REDPACKET_ASK = re.compile(r"紅包.*[給發要討求來]|[給發要討求來].*紅包")
+# Phrasings that ask 小咪 for a red packet: "給我紅包", "發個紅包", "要紅包", "紅包拿來", "紅包呢"...
+REDPACKET_ASK = re.compile(
+    r"(給|發|包|賞|送|來)(我|個|一個|一下|點|些)*(大)?紅包"
+    r"|(要|討|求|想要|想拿)(個|一個|點)?(大)?紅包"
+    r"|紅包(快)?(給我|發我|發一?個|來|拿來|呢|勒|咧|在哪)"
+)
+# Questions about red packets ("紅包要怎麼發") and talk of giving one to someone else
+# ("我昨天發紅包給阿明") go to the AI chat instead.
+REDPACKET_NOT_ASK = re.compile(
+    r"怎麼|怎樣|如何|什麼|甚麼|為什麼|為何|規則|玩法|機率|能不能發|可以發嗎"
+    r"|紅包給(?!我)[^\s，。！？,.!?]"
+    r"|(?<![給叫跟找向])我.{0,4}(發|包|送)了?.{0,2}紅包"
+)
 
 
 def is_redpacket_request(text: str) -> bool:
-    return bool(REDPACKET_ASK.search(text or ""))
+    text = text or ""
+    return bool(REDPACKET_ASK.search(text)) and not REDPACKET_NOT_ASK.search(text)
 
 
 def _tw_day() -> str:
@@ -77,6 +89,8 @@ class XiaomiWallet:
     async def handle_redpacket_request(self, message) -> None:
         """20% of asks get 50,000 to 1,000,000 from 小咪's account, at most once a day per member.
 
+        The owner plays by the same rules, with lines of their own.
+
         A refusal or a failed payout does not use up the day; asks are spaced by a short cooldown.
         """
         uid = int(message.author.id)
@@ -85,9 +99,8 @@ class XiaomiWallet:
         if day != self.redpacket_day:
             self.redpacket_day, self.redpacket_won = day, set()
             self.redpacket_last_ask.clear()
-        if uid == self.owner_id:
-            kind, fields = "redpacket_owner", {}
-        elif uid in self.redpacket_won:
+        owner = uid == self.owner_id
+        if uid in self.redpacket_won:
             kind, fields = "redpacket_again", {}
         else:
             now = self.clock()
@@ -108,6 +121,8 @@ class XiaomiWallet:
                     kind, fields = "redpacket_give", {"amount": f"{amount:,}"}
                 else:
                     kind, fields = "redpacket_broke", {}
+        if owner:
+            kind += "_owner"
         try:
             await message.reply(xiaomi_lines.pick(kind, **fields), mention_author=True)
         except Exception:
