@@ -314,6 +314,29 @@ class HandleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pings.replied_user)
         self.assertEqual((pings.everyone, pings.users, pings.roles), (False, False, False))
 
+    async def test_a_second_hmph_in_a_row_is_dropped(self):
+        chat, _ = make_chat(response("哼，才不是為了你呢。"))
+        mine = SimpleNamespace(id=next(IDS), author=BOT, clean_content="哼哼～今天手氣不錯")
+        msg = fake_message(history=[mine])
+        await chat.handle(msg, BOT)
+        self.assertEqual(msg.reply.await_args.args[0], "才不是為了你呢。")
+
+    async def test_hmph_is_kept_when_her_last_reply_opened_differently(self):
+        chat, _ = make_chat(response("哼，才不是為了你呢。"))
+        mine = SimpleNamespace(id=next(IDS), author=BOT, clean_content="在喵")
+        msg = fake_message(history=[mine])
+        await chat.handle(msg, BOT)
+        self.assertEqual(msg.reply.await_args.args[0], "哼，才不是為了你呢。")
+
+    def test_vary_opening(self):
+        self.assertEqual(ai_chat.vary_opening("哼……好啦", ["哼！"]), "好啦")
+        self.assertEqual(ai_chat.vary_opening("欸欸，你看", ["欸，對了"]), "你看")
+        self.assertEqual(ai_chat.vary_opening("哼", ["哼"]), "哼")  # nothing left: keep it
+        self.assertEqual(ai_chat.vary_opening("哼，好", []), "哼，好")
+        self.assertEqual(ai_chat.vary_opening("哼，好", ["欸，好"]), "哼，好")
+        self.assertEqual(ai_chat.vary_opening("哼著歌", ["哼，好"]), "哼著歌")
+        self.assertIn("開頭要有變化", ai_chat.RULES)
+
     async def test_cooldown_reacts_instead_of_calling_api(self):
         chat, client = make_chat()
         await chat.handle(fake_message(), BOT)

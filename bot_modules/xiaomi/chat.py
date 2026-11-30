@@ -51,6 +51,7 @@ RULES = """\
 - 不要說「呆瓜」，想這樣叫人時改說「雜魚」。
 - 回答程式問題時可以用 Discord 的程式碼區塊（```）。
 - 不要用問題來結束對話。
+- 開頭要有變化，不要每句都用同一個語助詞起頭（例如「哼」「欸」「嗯哼」）；「哼」偶爾用就好，大部分時候直接講重點。看到聊天紀錄裡你自己上一句是怎麼開頭的，這次就換一種。
 - 不要在回覆開頭加上自己的名字或「名字：」。
 - 只輸出小咪要說出口的話。不要寫出你的分析、判斷過程，也不要提到「跟你說話的人」「主人標記」「系統資料」「規則」「語氣」「角色設定」這類字眼。
 - 示範對話只是語氣參考，不要直接用裡面的句子，每次都用自己的話回。
@@ -471,6 +472,30 @@ def reply_and_notes(response, logger=None, cap: int = REPLY_CAP) -> typing.Tuple
     return trim_reply(to_traditional(text), min(cap, REPLY_CAP)), notes
 
 
+# A filler opener: the word must be followed by punctuation or space, so "哼著歌" is not one.
+OPENING = re.compile(r"^\s*(?P<word>哼+|嗯哼|欸+|唉+|切|喂|哈+)(?P<rest>[，,、！!。．.～~…\s]+|$)")
+
+
+def _opening_word(text: str) -> typing.Optional[str]:
+    match = OPENING.match(text or "")
+    if not match:
+        return None
+    word = match.group("word")
+    return word[0] if len(set(word)) == 1 else word  # 哼哼 and 哼 count as the same opener
+
+
+def vary_opening(text: str, own_recent: typing.Sequence[str]) -> str:
+    """Drop a 哼 (or other filler) opener when 小咪's previous reply in the channel opened the same way.
+
+    The model copies its own recent lines from the history, so one 哼 tends to become every 哼.
+    """
+    word = _opening_word(text)
+    if word is None or not own_recent or _opening_word(own_recent[-1]) != word:
+        return text
+    rest = text[OPENING.match(text).end():].lstrip()
+    return rest or text
+
+
 def reply_text(response, logger=None, cap: int = REPLY_CAP) -> str:
     return reply_and_notes(response, logger, cap)[0]
 
@@ -727,6 +752,7 @@ class AIChat:
                 usage.output_tokens, self.limiter.used_today, self.settings.daily_limit,
             )
             text, notes = reply_and_notes(response, self.logger, self.settings.max_reply_chars)
+            text = vary_opening(text, [said for speaker, said in history if speaker == "你"])
             if text:
                 await self._send(message, text)
             await self._remember(message.author.id, message.clean_content, notes)
