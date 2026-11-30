@@ -1,11 +1,11 @@
 # 開發與部署版本
 
-請用 Python 3.11 建立虛擬環境，並完整安裝 `requirements.txt`（discord.py 2.7.1）。
+請用 Python 3.13 建立虛擬環境，並完整安裝 `requirements.txt`（discord.py 2.7.1）。
 不要使用另一個專案共用的 Python 套件環境作為上線驗證結果。
 
 執行 `python -m unittest discover -s scripts -p 'test_*.py' -v`，再執行
 `python scripts/smoke_check.py` 及 `python scripts/audit_db_scopes.py`。
-GitHub Actions 會使用 Python 3.11、固定套件版本及一次性的 MySQL 8 測試資料庫。
+GitHub Actions 會使用 Python 3.13（讀取 `.python-version`）、固定套件版本及一次性的 MySQL 8 測試資料庫。
 MySQL 測試只會在明確啟用且資料庫名稱為 `shinonome_test`、主機為本機時執行。
 
 ## 中斷遊戲的處理

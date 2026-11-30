@@ -146,6 +146,6 @@ git diff --check
   - `pins()`、建立伺服器等方法已棄用，程式沒有用到。
   - 21 點下注視窗的 `TextInput(label=...)` 已列為棄用，但仍可使用，之後可改用 `ui.Label`。
   - `/say` 的附檔大小上限改為 Discord 目前的 10 MiB。
-- 2.7.1 支援 Python 3.8 以上，部署的 3.11 不需要額外套件；3.13 以上會自動安裝 audioop-lts。
+- Python 3.11 → 3.13（`.python-version`，Railway 與 CI 都讀這個檔案）。3.13 移除了 `audioop`，discord.py 2.7.1 會自動安裝替代套件 audioop-lts；舊的 2.3.2 在 3.13 上無法匯入，所以兩項升級必須一起上線。本機啟動工具改為從 `.python-version` 讀取需要的版本，不再寫死。
 - 用新版本建立全新環境驗證：`pip check`、完整離線測試、Smoke 檢查、語法編譯、`pip-audit --strict` 都通過。
-- 本機 `.venv` 需重新執行 `pip install -r requirements.txt`，否則本機啟動工具會因版本不符而拒絕啟動。
+- 本機 `.venv` 需用 Python 3.13 重建並重新安裝 `requirements.txt`，否則本機啟動工具會因版本不符而拒絕啟動。
