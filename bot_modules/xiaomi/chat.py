@@ -26,6 +26,8 @@ TW_TZ = datetime.timezone(datetime.timedelta(hours=8))
 DISCORD_CAP = 2000
 # A long answer goes out as several messages; this bounds the whole reply.
 REPLY_CAP = 3 * DISCORD_CAP
+DEFAULT_MAX_REPLY_CHARS = 600
+SENTENCE_ENDS = "。！？!?\n"
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 IMAGE_EXTENSIONS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                     ".gif": "image/gif", ".webp": "image/webp"}
@@ -41,7 +43,9 @@ RULES = """\
 ## 說話
 - 只用繁體中文回覆，不用簡體字；就算對方用英文、日文、簡體中文或其他語言跟你說話，也一樣用繁體中文回。
 - 口語，像朋友聊天。閒聊、打招呼、虧來虧去時簡短，一兩句就好。
-- 對方認真問問題時（知識、學校功課、程式、生活建議、遊戲攻略、看圖說明等），可以回答得完整、深入：先講結論，再把原因和重點講清楚，需要時分點或分段；但還是用小咪的口吻，不要寫成教科書，也不要灌水。
+- 對方認真問問題時（知識、學校功課、程式、生活建議、遊戲攻略、看圖說明等），可以回答得比較深入：先講結論，再挑最重要的原因和重點講；但還是用小咪的口吻，不要寫成教科書，也不要灌水。
+- 不管問什麼，整則回覆最多大約 300 個字；講不完就挑重點，不要列一長串。
+- 罵人或虧人時用「雜魚」，不要用「呆瓜」「呆子」「呆貨」。
 - 回答程式問題時可以用 Discord 的程式碼區塊（```）。
 - 不要用問題來結束對話。
 - 不要在回覆開頭加上自己的名字或「名字：」。
@@ -131,6 +135,7 @@ class AIChatSettings:
     user_cooldown_seconds: int = 30
     history_messages: int = 30
     max_images: int = 4
+    max_reply_chars: int = DEFAULT_MAX_REPLY_CHARS
     channel_ids: typing.FrozenSet[int] = frozenset()
     owner_ids: typing.FrozenSet[int] = frozenset()
     persona: str = ""
@@ -154,6 +159,7 @@ class AIChatSettings:
             user_cooldown_seconds=max(0, _env_int("AI_CHAT_USER_COOLDOWN_SECONDS", cls.user_cooldown_seconds)),
             history_messages=max(0, min(100, _env_int("AI_CHAT_HISTORY_MESSAGES", cls.history_messages))),
             max_images=max(0, min(10, _env_int("AI_CHAT_MAX_IMAGES", cls.max_images))),
+            max_reply_chars=max(100, min(REPLY_CAP, _env_int("AI_CHAT_MAX_REPLY_CHARS", cls.max_reply_chars))),
             channel_ids=_id_set(os.getenv("AI_CHAT_CHANNEL_IDS", "")),
             owner_ids=_id_set(os.getenv("AI_CHAT_OWNER_IDS", DEFAULT_OWNER_IDS)),
             persona=_read_text("AI_CHAT_PERSONA", "AI_CHAT_PERSONA_FILE", DEFAULT_PERSONA_FILE),
@@ -408,14 +414,26 @@ def to_traditional(text: str) -> str:
     return _TO_TRADITIONAL.convert(text)
 
 
-def reply_text(response, logger=None) -> str:
+def trim_reply(text: str, cap: int) -> str:
+    """Cut a reply over `cap` characters at the last sentence end, keeping ``` code blocks closed."""
+    if len(text) <= cap:
+        return text
+    cut = text[:cap]
+    end = max(cut.rfind(mark) for mark in SENTENCE_ENDS)
+    cut = cut[:end + 1].rstrip() if end >= cap // 2 else cut.rstrip() + "……"
+    if cut.count("```") % 2:
+        cut += "\n```"
+    return cut
+
+
+def reply_text(response, logger=None, cap: int = REPLY_CAP) -> str:
     if getattr(response, "stop_reason", None) == "refusal":
         return REFUSAL_REPLY
     text = "".join(block.text for block in response.content if getattr(block, "type", None) == "text").strip()
     text, dropped = strip_meta_paragraphs(text)
     if dropped and logger is not None:
         logger.info("AI 聊天回覆含內心判斷，已刪除 %s 段", dropped)
-    return to_traditional(text)[:REPLY_CAP]
+    return trim_reply(to_traditional(text), min(cap, REPLY_CAP))
 
 
 def is_addressed_to_bot(message, bot_user) -> bool:
@@ -608,7 +626,7 @@ class AIChat:
                 message.author.id, len(images), usage.input_tokens, getattr(usage, "cache_read_input_tokens", 0) or 0,
                 usage.output_tokens, self.limiter.used_today, self.settings.daily_limit,
             )
-            text = reply_text(response, self.logger)
+            text = reply_text(response, self.logger, self.settings.max_reply_chars)
             if text:
                 await self._send(message, text)
         except Exception as exc:
@@ -637,7 +655,7 @@ class AIChat:
 
         channels = "全部頻道" if not s.channel_ids else "、".join(f"<#{c}>" for c in sorted(s.channel_ids))
         lines = [
-            f"模型 `{s.model}`｜effort `{s.effort}`｜帶 {s.history_messages} 則聊天紀錄｜每次最多看 {s.max_images} 張圖",
+            f"模型 `{s.model}`｜effort `{s.effort}`｜帶 {s.history_messages} 則聊天紀錄｜每次最多看 {s.max_images} 張圖｜回覆最多 {s.max_reply_chars} 字",
             f"今日次數 {used:,} / {s.daily_limit:,}｜個人冷卻 {s.user_cooldown_seconds} 秒｜{channels}",
             f"角色資料 {len(s.persona):,} 字｜伺服器資料 {len(s.server_info):,} 字｜主人 {len(s.owner_ids)} 位",
             "",

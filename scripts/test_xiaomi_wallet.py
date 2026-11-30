@@ -233,9 +233,10 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
             for line in lines:
                 text = line.format(**fields)
                 self.assertNotIn("{", text, kind)
-                self.assertLessEqual(sum(text.count(w) for w in ("呆瓜", "呆貨", "呆子")), 1, text)
+                self.assertLessEqual(text.count("雜魚"), 1, text)
+                self.assertNotIn("呆", text)
         self.assertTrue(all(line.startswith("{loser}") for line in xiaomi_lines.LINES["win"]))
-        self.assertTrue(all("呆" not in line for line in xiaomi_lines.LINES["win_owner"] + xiaomi_lines.LINES["lose_owner"]))
+        self.assertTrue(all("雜魚" not in line for line in xiaomi_lines.LINES["win_owner"] + xiaomi_lines.LINES["lose_owner"]))
 
     def test_loss_level(self):
         self.assertEqual([xiaomi_wallet.loss_level(x) for x in (-5, 0, 99_999_999, 100_000_000, 350_000_000)],
