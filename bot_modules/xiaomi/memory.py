@@ -91,6 +91,32 @@ def server_note_problem(text: str) -> typing.Optional[str]:
     return content_problem(text)
 
 
+# Two-character pieces that show up in almost any note, so sharing one proves nothing.
+COMMON_PAIRS = frozenset({
+    "喜歡", "討厭", "人家", "叫他", "他是", "他的", "是個", "一個", "在玩", "最近", "現在", "正在", "以後",
+    "歡吃", "歡玩", "歡看", "歡聽", "不喜", "很喜", "我是", "是我", "自己", "大家", "小咪", "可以", "什麼",
+})
+WORD_CHARS = re.compile(r"[0-9A-Za-z]+|[㐀-鿿]")
+
+
+def _pairs_and_words(text: str) -> typing.Tuple[typing.Set[str], typing.Set[str]]:
+    tokens = WORD_CHARS.findall(text.lower())
+    words = {t for t in tokens if len(t) >= 3 and t.isascii()}
+    chars = [t for t in tokens if not t.isascii()]
+    return {a + b for a, b in zip(chars, chars[1:])}, words
+
+
+def grounded_in(note: str, said: str) -> bool:
+    """Whether a note comes from what the speaker just said, not from the chat history or other people.
+
+    The note must share a telling piece with this message: two Chinese characters in a row
+    (beyond the most common pairs) or an English word of three letters or more.
+    """
+    note_pairs, note_words = _pairs_and_words(note)
+    said_pairs, said_words = _pairs_and_words(said)
+    return bool((note_pairs & said_pairs) - COMMON_PAIRS or note_words & said_words)
+
+
 def take_memory_tags(text: str) -> typing.Tuple[str, typing.List[str]]:
     """Split 小咪's reply into what she says and the notes she wants to keep."""
     notes = [clean_text(m.group("note")) for m in MEMORY_TAG.finditer(text)]

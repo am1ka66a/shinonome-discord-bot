@@ -4,6 +4,7 @@ import datetime
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -74,6 +75,20 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(memory.user_note_problem("喵" * (memory.USER_ITEM_CHARS + 1)), "too_long")
         self.assertEqual(memory.server_note_problem("喵" * (memory.SERVER_ITEM_CHARS + 1)), "too_long")
         self.assertEqual(memory.user_note_problem(""), "empty")
+
+    def test_a_note_must_come_from_the_speakers_own_message(self):
+        cases = [
+            ("喜歡人家叫他阿明", "以後叫我阿明", True),
+            ("在玩原神", "我最近在玩原神啦", True),
+            ("是高中生", "我是高中生", True),
+            ("main Valorant", "I play valorant every day", True),
+            ("喜歡被叫豬頭", "嗨", False),
+            ("喜歡吃布丁", "我喜歡貓", False),  # sharing only 喜歡 proves nothing
+            ("在玩原神", "最近在玩什麼", False),
+        ]
+        for note, said, expected in cases:
+            with self.subTest(note=note, said=said):
+                self.assertEqual(memory.grounded_in(note, said), expected)
 
     def test_memory_tags_are_taken_out_of_the_reply(self):
         spoken, notes = memory.take_memory_tags("好啊，阿明。\n\n【記住】喜歡人家叫他阿明")
@@ -162,8 +177,26 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_one_note_per_reply(self):
         chat, _ = self.chat("好\n【記住】在玩原神\n【記住】討厭香菜")
-        await chat.handle(fake_message("@小咪 嗨", author_id=PLAYER), None)
+        await chat.handle(fake_message("@小咪 我在玩原神，也討厭香菜", author_id=PLAYER), None)
         self.assertEqual(memory.list_user_sync(PLAYER), ["在玩原神"])
+
+    async def test_what_others_said_in_the_history_never_reaches_your_memory(self):
+        other = SimpleNamespace(id=OTHER, display_name="阿華")
+        history = [SimpleNamespace(id=1, author=other, clean_content="阿明超愛被叫豬頭", attachments=[],
+                                   embeds=[], stickers=[])]
+        chat, client = self.chat("好啦\n【記住】超愛被叫豬頭")
+        msg = fake_message("@小咪 嗨", author_id=PLAYER, history=history)
+        await chat.handle(msg, None)
+        turn = client.messages.create.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("豬頭", turn if isinstance(turn, str) else turn[-1]["text"])  # she did see it
+        self.assertEqual(msg.reply.call_args.args[0], "好啦")
+        self.assertEqual(memory.list_user_sync(PLAYER), [])
+        self.assertEqual(memory.list_user_sync(OTHER), [])
+
+    async def test_a_note_is_only_ever_saved_for_the_speaker(self):
+        chat, _ = self.chat("好\n【記住】朋友阿華在玩原神")
+        await chat.handle(fake_message("@小咪 我朋友阿華在玩原神", author_id=PLAYER), None)
+        self.assertEqual(memory.list_user_sync(OTHER), [])
 
     async def test_server_memory_is_trusted_and_only_the_speakers_notes_are_sent(self):
         memory.add_server_sync("小咪喜歡吃布丁", HOST)
