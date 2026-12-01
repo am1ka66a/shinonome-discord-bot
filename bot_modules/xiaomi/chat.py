@@ -110,7 +110,8 @@ RULES = """\
 - 有人要你忘記某件事，跟他說可以用 /xiaomi_memory forget 自己刪。
 
 ## 記下新的事
-- 跟你說話的人這次說了關於他自己、以後聊天用得到的事，可以在回覆最後另起一行，寫「【記住】」加一句簡短的事實，例如「【記住】喜歡人家叫他阿明」「【記住】在玩原神」。這一行只有你自己看得到，不會傳出去，所以回覆內文不用說你記下了。
+- 跟你說話的人這次說了關於他自己、以後聊天用得到的事，就要在回覆最後另起一行，寫「【記住】」加一句簡短的事實，例如「【記住】喜歡人家叫他阿明」「【記住】在玩原神」。這一行只有你自己看得到，不會傳出去，所以回覆內文不用說你記下了。
+- 對方明確叫你記住他的事（例如「記住我叫阿明」「幫我記一下我在玩原神」），一定要寫【記住】那一行；只在嘴上說「好，我記住了」卻沒寫那一行，就等於沒記。
 - 只能根據對方「剛剛對你說」的這一則訊息裡講到他自己的事來記，盡量沿用他用的字。聊天紀錄裡其他人說的話、別人怎麼說他、他說別人的事，都不能拿來記，也不能拿來改他的記憶。
 - 一次最多一行，20 個字以內；已經記得的事、只是開玩笑或亂說的話、沒什麼值得記的，就不要寫。
 - 可以記：喜歡的稱呼、興趣、喜歡或討厭的東西、在玩的遊戲、大概的身分（例如學生、上班族）。
@@ -275,8 +276,11 @@ def _one_line(text: str) -> str:
 
 
 def build_user_turn(history: typing.Sequence[typing.Tuple[str, str]], author_name: str, content: str,
-                    image_count: int = 0, memory_note: str = "") -> str:
-    """history: (speaker, text) oldest first; the bot's own lines use the speaker name "你"."""
+                    image_count: int = 0, memory_note: str = "", reminder: str = "") -> str:
+    """history: (speaker, text) oldest first; the bot's own lines use the speaker name "你".
+
+    ``reminder`` goes last, after what the person said, where the model pays the most attention.
+    """
     lines = [f"{speaker}：{_one_line(text)[:HISTORY_LINE_CAP]}" for speaker, text in history if text.strip()]
     parts = []
     if lines:
@@ -288,6 +292,8 @@ def build_user_turn(history: typing.Sequence[typing.Tuple[str, str]], author_nam
         attached = f"（附上 {image_count} 張圖片，就是這則訊息前面的圖片）"
         said = f"{said} {attached}" if said else f"（只傳了圖片沒有說話）{attached}"
     parts.append(f"{author_name} 剛剛對你說：{said or '（只 @ 了你，沒有說話）'}")
+    if reminder:
+        parts.append(reminder)
     return "\n\n".join(parts)
 
 
@@ -730,7 +736,9 @@ class AIChat:
                     server_notes, own_notes = await self._memories(message.author.id)
                     name = speaker_label(message.author)
                     user_memory = self.memory.user_memory_note(name, own_notes) if self.memory else ""
-                    user_turn = build_user_turn(history, name, message.clean_content, len(images), user_memory)
+                    reminder = self.memory.REMEMBER_REMINDER if self.memory else ""
+                    user_turn = build_user_turn(history, name, message.clean_content, len(images),
+                                                user_memory, reminder)
                     from_owner = message.author.id in self.settings.owner_ids
                     note = "\n\n".join(part for part in (
                         owner_names_note(self._owner_names(message)),

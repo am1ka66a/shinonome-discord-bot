@@ -239,6 +239,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(turn.index("阿明"), turn.index("剛剛對你說"))
         self.assertNotIn("原神", turn + facts)
 
+    async def test_every_turn_ends_with_the_remember_reminder(self):
+        chat, client = self.chat()
+        await chat.handle(fake_message("@小咪 我在玩原神", author_id=PLAYER), None)
+        turn = client.messages.create.call_args.kwargs["messages"][0]["content"]
+        turn = turn if isinstance(turn, str) else turn[-1]["text"]
+        self.assertTrue(turn.endswith(memory.REMEMBER_REMINDER))
+        self.assertLess(turn.index("剛剛對你說"), turn.index(memory.REMEMBER_REMINDER))
+
+    async def test_no_reminder_without_memory(self):
+        chat, client = make_chat(response("嗨"))
+        await chat.handle(fake_message("@小咪 嗨", author_id=PLAYER), None)
+        turn = client.messages.create.call_args.kwargs["messages"][0]["content"]
+        self.assertNotIn("【記住】", turn if isinstance(turn, str) else turn[-1]["text"])
+
     async def test_memory_failure_still_replies(self):
         chat, client = self.chat("好\n【記住】在玩原神")
         with patch.object(memory, "fetch_for_chat_sync", side_effect=RuntimeError("db down")), \
