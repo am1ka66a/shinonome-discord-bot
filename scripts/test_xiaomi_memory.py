@@ -377,6 +377,26 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("小咪喜歡吃布丁", text)
         self.assertEqual(memory.list_server_sync(), [])
 
+    async def test_only_hosts_see_and_delete_someone_elses_notes(self):
+        memory.remember_sync(PLAYER, "在玩原神")
+        memory.remember_sync(PLAYER, "討厭香菜")
+        target = SimpleNamespace(id=PLAYER, display_name="阿明")
+        for name, kwargs in (("user_list", {}), ("user_forget", {"number": None})):
+            text, _ = await self.run_command(name, OTHER, member=target, **kwargs)
+            self.assertIn("只有主人", text)
+        self.assertEqual(len(memory.list_user_sync(PLAYER)), 2)
+        text, kw = await self.run_command("user_list", HOST, member=target)
+        self.assertIn("1.` 在玩原神", text)
+        self.assertIn("2.` 討厭香菜", text)
+        self.assertTrue(kw["ephemeral"])
+        text, _ = await self.run_command("user_forget", HOST, member=target, number=2)
+        self.assertIn("討厭香菜", text)
+        self.assertEqual(memory.list_user_sync(PLAYER), ["在玩原神"])
+        text, _ = await self.run_command("user_forget", HOST, member=target, number=None)
+        self.assertEqual(memory.list_user_sync(PLAYER), [])
+        text, _ = await self.run_command("user_list", HOST, member=target)
+        self.assertIn("沒有記住", text)
+
 
 if __name__ == "__main__":
     unittest.main()
