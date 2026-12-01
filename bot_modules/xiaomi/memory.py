@@ -46,12 +46,17 @@ ALWAYS_ABOUT_HER = re.compile(
 
 def _about_her_and_romance(text: str) -> bool:
     return bool(ALWAYS_ABOUT_HER.search(text) or (ROMANCE_WORDS.search(text) and HER.search(text)))
-# Profanity, slurs and sexual words.
+# Slurs, including look-alike spellings people use to get them said ("尼祿哥" minus a character).
+# Never acceptable anywhere, so replies are checked against these too.
+SLUR_PATTERN = (r"支那|黑鬼|尼哥|尼格|泥哥|死gay|娘炮|台巴子|阿六仔|塔綠班|"
+                r"nigg|n1gg|fag")
+SLURS = re.compile(SLUR_PATTERN, re.I)
+# Profanity, slurs and sexual words. 黑奴 is only kept out of memory: in a reply it can be history.
 INAPPROPRIATE_WORDS = re.compile(
     r"幹你|幹妳|幹林|操你|操妳|靠北|靠杯|雞掰|機掰|三小|白癡|白痴|智障|腦殘|垃圾|廢物|去死|婊|賤|屌|屄|肏|"
-    r"做愛|性交|口交|肛交|自慰|色情|裸照|約砲|打砲|"
-    r"支那|黑鬼|死gay|娘炮|台巴子|阿六仔|塔綠班|"
-    r"fuck|shit|bitch|nigg|fag|porn|\bsex\b",
+    r"做愛|性交|口交|肛交|自慰|色情|裸照|約砲|打砲|黑奴|"
+    + SLUR_PATTERN +
+    r"|fuck|shit|bitch|porn|\bsex\b",
     re.I)
 
 
