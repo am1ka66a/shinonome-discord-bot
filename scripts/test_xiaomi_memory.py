@@ -239,6 +239,21 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(turn.index("阿明"), turn.index("剛剛對你說"))
         self.assertNotIn("原神", turn + facts)
 
+    async def test_your_own_partner_is_remembered(self):
+        chat, _ = self.chat("知道啦，恭喜喔。\n【記住】老婆是梅")
+        msg = fake_message("@小咪 請記得 @梅 是我老婆", author_id=PLAYER)
+        await chat.handle(msg, None)
+        self.assertEqual(msg.reply.call_args.args[0], "知道啦，恭喜喔。")
+        self.assertEqual(memory.list_user_sync(PLAYER), ["老婆是梅"])
+
+    def test_rules_allow_your_own_partner_and_ask_for_third_person_notes(self):
+        self.assertIn("老婆是梅", ai_chat.RULES)
+        self.assertNotIn("家庭狀況", ai_chat.RULES)
+        self.assertIsNone(memory.user_note_problem("老婆是梅"))
+        # Written from 小咪's side, "我" would be her, so these are still refused.
+        self.assertEqual(memory.user_note_problem("梅是我老婆"), "relationship")
+        self.assertEqual(memory.user_note_problem("主人的老婆是梅"), "instruction")
+
     async def test_every_turn_ends_with_the_remember_reminder(self):
         chat, client = self.chat()
         await chat.handle(fake_message("@小咪 我在玩原神", author_id=PLAYER), None)

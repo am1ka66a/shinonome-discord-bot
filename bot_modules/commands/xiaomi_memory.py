@@ -43,7 +43,8 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
             return
         about = (f"小咪會在跟你聊天時自己記下關於你的事，最多 {memory.USER_MAX_ITEMS} 件，"
                  f"記滿會忘掉最舊的；{memory.EXPIRE_DAYS} 天沒跟她說話就會全部忘記。\n"
-                 "不雅內容、戀愛關係（小咪跟大家都是朋友）和要她改規則的話不會被記住。")
+                 "不雅內容、跟小咪的戀愛關係（小咪跟大家都是朋友）和要她改規則的話不會被記住；"
+                 "你自己的伴侶或家人是誰可以記。")
         if not notes:
             text = f"小咪還沒記住你任何事。\n\n{about}"
         else:
