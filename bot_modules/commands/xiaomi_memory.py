@@ -30,10 +30,10 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
             await interaction_send(interaction, "記憶暫時無法存取，請稍後再試。", ephemeral=True)
             return False, None
 
-    async def _hosts_only(interaction) -> bool:
+    async def _hosts_only(interaction, refusal: str = "只有主人可以修改伺服器記憶。") -> bool:
         if interaction.user.id in hosts:
             return True
-        await interaction_send(interaction, "只有主人可以修改伺服器記憶。", ephemeral=True)
+        await interaction_send(interaction, refusal, ephemeral=True)
         return False
 
     @group.command(name="list", description="查看小咪記得你的哪些事（只有你看得到）")
@@ -103,6 +103,36 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
             return await interaction_send(interaction, "沒有這個編號。", ephemeral=True)
         logger.info("伺服器記憶刪除 by=%s 第 %s 條", interaction.user.id, number)
         await _reply(interaction, "🧹 已刪除伺服器記憶", removed[0], color=0x5865F2)
+
+    @group.command(name="user_list", description="[主人] 查看小咪記得某位成員的哪些事")
+    @app_commands.describe(member="要查看的成員")
+    async def user_list(interaction: discord.Interaction, member: discord.User):
+        if not await _hosts_only(interaction, "只有主人可以查看別人的記憶。"):
+            return
+        ok, notes = await _run(interaction, memory.list_user_sync, member.id)
+        if not ok:
+            return
+        logger.info("主人查看成員記憶 by=%s target=%s", interaction.user.id, member.id)
+        text = memory.format_list(notes) if notes else "小咪沒有記住這個人任何事。"
+        if notes:
+            text += "\n\n用 `/xiaomi_memory user_forget` 刪除。"
+        await _reply(interaction, f"🧠 小咪記得 {member.display_name} 的事", text, color=0x5865F2)
+
+    @group.command(name="user_forget", description="[主人] 刪除小咪記得某位成員的一件事，或全部")
+    @app_commands.describe(member="要刪除記憶的成員",
+                           number="要刪的編號（看 /xiaomi_memory user_list）；留空就全部刪除")
+    async def user_forget(interaction: discord.Interaction, member: discord.User,
+                          number: typing.Optional[app_commands.Range[int, 1, memory.USER_MAX_ITEMS]] = None):
+        if not await _hosts_only(interaction, "只有主人可以刪除別人的記憶。"):
+            return
+        ok, removed = await _run(interaction, memory.remove_user_sync, member.id, number)
+        if not ok:
+            return
+        if not removed:
+            return await interaction_send(interaction, "沒有可以刪除的記憶。", ephemeral=True)
+        logger.info("主人刪除成員記憶 by=%s target=%s 筆數=%s", interaction.user.id, member.id, len(removed))
+        await _reply(interaction, f"🧹 已刪除 {member.display_name} 的記憶",
+                     "\n".join(f"- {n}" for n in removed), color=0x5865F2)
 
     bot.tree.add_command(group)
 
