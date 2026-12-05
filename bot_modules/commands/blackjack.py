@@ -89,13 +89,12 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             )
         current_view = view if view is not None else gv
 
+        # Edit through the interaction's webhook, never the bot's own channel access: a
+        # game can run where the bot cannot see the channel (403 Missing Access).
+        # The InteractionMessage this returns edits through the same webhook later on,
+        # so timeouts and dealer animations keep working there too.
         if interaction:
             if interaction.response.is_done():
-                if interaction.message is not None:
-                    return await with_discord_retry(
-                        lambda: interaction.message.edit(embed=embed, view=current_view, attachments=[]),
-                        action="interaction.message.edit",
-                    )
                 return await with_discord_retry(
                     lambda: interaction.edit_original_response(embed=embed, view=current_view, attachments=[]),
                     action="interaction.edit_original_response",
@@ -104,8 +103,6 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 lambda: interaction.response.edit_message(embed=embed, view=current_view, attachments=[]),
                 action="interaction.response.edit_message",
             )
-            if interaction.message is not None:
-                return interaction.message
             return await with_discord_retry(
                 lambda: interaction.original_response(),
                 action="interaction.original_response",
@@ -123,6 +120,10 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
     async def send_game(channel, gv, **kwargs):
         if store is not None and getattr(gv, "session_id", None) and not getattr(gv, "_game_over", False):
             await store.call("checkpoint", gv.session_id, gv.snapshot())
+        if not kwargs.get("interaction") and getattr(gv, "message", None) is not None:
+            # The last message an interaction returned edits through its webhook;
+            # a plain Message from discord would need the bot's channel access.
+            kwargs["message_obj"] = gv.message
         message = await _send_game(channel, gv, **kwargs)
         gv.message = message
         return message
@@ -378,16 +379,20 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 c.disabled = True
             stats = await get_user_stats_async(self.user.id)
             nv = NewGameView(self.user, self.bet, self.p_bet, self.s_bet, stats[0] if stats else 0)
-            await send_game(
-                message_obj.channel if message_obj else interaction.channel,
-                self,
-                interaction=interaction,
-                message_obj=message_obj,
-                view=nv,
-                done=True,
-                res=res,
-                profit=prof,
-            )
+            try:
+                await send_game(
+                    message_obj.channel if message_obj else interaction.channel,
+                    self,
+                    interaction=interaction,
+                    message_obj=message_obj,
+                    view=nv,
+                    done=True,
+                    res=res,
+                    profit=prof,
+                )
+            except Exception:
+                # The payout is already committed; only the result screen failed.
+                logger.exception("21點已結算但結果畫面更新失敗 session=%s user=%s", self.session_id, self.user.id)
 
         async def advance_hand(self, message_obj=None, interaction=None):
             if getattr(self, "_game_over", False):
@@ -530,7 +535,7 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 await self._edit(interaction=inter, extra_msg="✌️ 你選擇了分牌！")
                 if calculate_score(self.p_hand) == 21:
                     await asyncio.sleep(1.5)
-                    await self.advance_hand(interaction=None, message_obj=inter.message)
+                    await self.advance_hand(interaction=None, message_obj=self.message)
 
     class ConfirmAllInView(discord.ui.View):
         def __init__(self, user, parent_msg):
@@ -564,9 +569,18 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             except Exception:
                 pass
             gv = BlackjackGame(self.user, all_in_amount, 0, 0, upfront_cost=all_in_amount, session_id=f"bj:{inter.id}")
-            msg = await send_game(inter.channel, gv)
-            if msg is not None:
-                await gv.check_auto_bj(msg)
+            try:
+                # A public follow-up: it and its later edits go through the interaction
+                # webhook, so the bot does not need access to the channel.
+                if store is not None:
+                    await store.call("checkpoint", gv.session_id, gv.snapshot())
+                msg = await inter.followup.send(embed=await gv._build_embed_async(
+                    guild_id=inter.guild.id if inter.guild else None), view=gv, wait=True)
+            except Exception:
+                logger.exception("21點 All In 開局畫面送出失敗 session=%s user=%s", gv.session_id, self.user.id)
+                return
+            gv.message = msg
+            await gv.check_auto_bj(msg)
 
     class NewGameView(discord.ui.View):
         def __init__(self, user, last_bet, last_p_bet, last_s_bet, current_bal):
@@ -625,13 +639,11 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         @discord.ui.button(label="修改下注", style=discord.ButtonStyle.secondary)
         async def modify_bet(self, inter, btn):
             self.stop()
-            await inter.response.defer()
-            try:
-                await inter.message.delete()
-            except Exception:
-                pass
+            # Turn this message into the bet screen in place (through the interaction,
+            # so it works where the bot cannot see the channel).
             setup = SetupView(self.user, self.last_bet, self.last_p_bet, self.last_s_bet)
-            await inter.channel.send(embed=await setup._build_embed_async(), view=setup)
+            await inter.response.defer()
+            await inter.edit_original_response(embed=await setup._build_embed_async(), view=setup)
 
         @discord.ui.button(label="All In (全押)", style=discord.ButtonStyle.danger)
         async def all_in(self, inter, btn):
