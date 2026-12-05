@@ -78,6 +78,32 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(self.bot.game_store.finish.await_args_list[0], self.bot.game_store.finish.await_args_list[1])
         self.assertNotIn("refund", self.bot.game_store.finish.call_args.kwargs)
 
+    def test_blackjack_edits_through_the_interaction_not_the_bots_channel_access(self):
+        # The bot may not see the channel (403 Missing Access): every screen, the result
+        # included, must go through the interaction webhook, never Message.edit.
+        self.bot.game_store = SimpleNamespace(finish=AsyncMock(return_value={
+            "results": {"1": [True, 100, False]}, "credits": {"1": 200}}), call=AsyncMock())
+        blackjack.register_blackjack_commands(self.bot, self.ctx)
+        setup = nested_class(self.bot, "bj", "SetupView")
+        game_cls = inspect.getclosurevars(setup.start.__wrapped__).nonlocals["BlackjackGame"]
+        game = self.make_view(game_cls, SimpleNamespace(id=1, display_name="a"), 100, 0, 0,
+                              upfront_cost=100, session_id="bj:hook")
+        channel = SimpleNamespace(guild=None)
+        hooked = SimpleNamespace(channel=channel, edit=AsyncMock())
+        raw = SimpleNamespace(channel=channel, edit=AsyncMock(side_effect=AssertionError("needs channel access")))
+        inter = SimpleNamespace(channel=channel, message=raw,
+                                response=SimpleNamespace(is_done=lambda: True),
+                                edit_original_response=AsyncMock(return_value=hooked))
+        self.run_now(game._edit(interaction=inter, extra_msg="hit"))
+        inter.edit_original_response.assert_awaited_once()
+        self.assertIs(game.message, hooked)
+        self.run_now(game._edit(message=raw, animating=True))   # dealer animation / timeout: no interaction
+        hooked.edit.assert_awaited_once()
+        self.run_now(game.end("贏", 100, True, False, message_obj=raw, interaction=inter))
+        self.assertTrue(game._game_over)
+        self.assertEqual(inter.edit_original_response.await_count, 2)
+        raw.edit.assert_not_awaited()
+
     def test_blackjack_uses_committed_experience_receipt_without_second_award(self):
         self.bot.game_store=SimpleNamespace(finish=AsyncMock(return_value={
             'results':{'1':[True,100,False]},'credits':{'1':200},'experience':{'1':50}}),call=AsyncMock())
