@@ -147,6 +147,20 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.balance(), 900)
         self.assertEqual(self.phase(), "active")
 
+    def test_refund_of_an_unfinished_game_logs_where_it_stopped(self):
+        self.store.debit("bj:1", "bj", 1, 100, "open")
+        self.store.checkpoint("bj:1", {"hands": [[1, 2, 3]], "dealer": [4, 5], "current_hand": 0,
+                                       "hand_results": [None], "total_deducted": 100})
+        self.conn.db.execute("UPDATE bot_game_sessions SET expires_at=0")
+        self.conn.commit()
+        with self.assertLogs("bot_modules.state_repo", level="WARNING") as logs:
+            self.assertEqual(self.store.recover(), 1)
+        line = " ".join(logs.output)
+        self.assertIn("未結算", line)
+        self.assertIn("kind=bj", line)
+        self.assertIn("玩家牌數=[3] 莊家牌數=2", line)
+        self.assertEqual(self.balance(), 1000)
+
     def test_expired_game_refund_prevents_further_debits(self):
         self.store.debit("bj:1", "bj", 1, 100, "open")
         self.conn.db.execute("UPDATE bot_game_sessions SET expires_at=0")

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import aiohttp
 import discord
 from discord.ext import commands
 from bot_modules import admin_commands, bot_core, state_repo
@@ -27,6 +28,12 @@ class FeatureTests(unittest.TestCase):
         self.loop = Mock()
         self.loop.get_debug.return_value = False
         self.loop.create_future.side_effect = lambda: asyncio.Future(loop=self.loop)
+        # Time limits need a real loop; here calls simply run to completion.
+        async def passthrough(awaitable):
+            return await awaitable
+        patcher = patch.object(blackjack, "_bounded", passthrough)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def run_now(self, coroutine):
         try:
@@ -103,6 +110,39 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(game._game_over)
         self.assertEqual(inter.edit_original_response.await_count, 2)
         raw.edit.assert_not_awaited()
+
+    def blackjack_game(self, sid):
+        self.bot.game_store = SimpleNamespace(finish=AsyncMock(return_value={
+            "results": {"1": [True, 100, False]}, "credits": {"1": 200}}), call=AsyncMock())
+        blackjack.register_blackjack_commands(self.bot, self.ctx)
+        setup = nested_class(self.bot, "bj", "SetupView")
+        game_cls = inspect.getclosurevars(setup.start.__wrapped__).nonlocals["BlackjackGame"]
+        game = self.make_view(game_cls, SimpleNamespace(id=1, display_name="a"), 100, 0, 0,
+                              upfront_cost=100, session_id=sid)
+        game.hands = [[{"rank": "2", "suit": "♠"}, {"rank": "3", "suit": "♠"}]]
+        game.deck.append({"rank": "4", "suit": "♥"})
+        game.message = SimpleNamespace(channel=SimpleNamespace(guild=None), edit=AsyncMock())
+        return game
+
+    def test_blackjack_keeps_playing_when_a_button_ack_fails(self):
+        # A dropped connection on the button's acknowledgement must not freeze the game:
+        # the card is still dealt and shown on the game's own message.
+        game = self.blackjack_game("bj:ack")
+        inter = SimpleNamespace(user=SimpleNamespace(id=1),
+                                response=SimpleNamespace(defer=AsyncMock(side_effect=aiohttp.ClientOSError(104, "reset"))))
+        shown = game.message
+        self.run_now(game.hit.callback(inter))
+        self.assertEqual(len(game.hands[0]), 3)
+        shown.edit.assert_awaited_once()
+
+    def test_blackjack_retries_a_discord_call_after_a_connection_reset(self):
+        game = self.blackjack_game("bj:retry")
+        shown = game.message
+        shown.edit = AsyncMock(side_effect=[aiohttp.ClientOSError(104, "reset"), shown])
+        with patch("asyncio.sleep", AsyncMock()):
+            self.run_now(game._edit(extra_msg="retry"))
+        self.assertEqual(shown.edit.await_count, 2)
+        self.assertIs(game.message, shown)
 
     def test_blackjack_uses_committed_experience_receipt_without_second_award(self):
         self.bot.game_store=SimpleNamespace(finish=AsyncMock(return_value={
