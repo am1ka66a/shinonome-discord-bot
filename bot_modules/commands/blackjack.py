@@ -1,7 +1,9 @@
 import asyncio
 import random
+import time
 import typing
 
+import aiohttp
 import discord
 from discord import app_commands
 from bot_modules.games.blackjack import get_deck, calculate_score, resolve_hand, experience_award
@@ -9,6 +11,14 @@ from bot_modules.ui import blackjack as blackjack_ui
 from bot_modules.ui.blackjack import check_sidebets
 from bot_modules.ui.guards import serialized_action
 from bot_modules.runtime.policy import allowed
+
+# Seconds one Discord call may take before it is retried.
+DISCORD_CALL_TIMEOUT = 15
+
+
+async def _bounded(awaitable):
+    """Await a Discord call for at most DISCORD_CALL_TIMEOUT seconds."""
+    return await asyncio.wait_for(awaitable, DISCORD_CALL_TIMEOUT)
 
 
 def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
@@ -54,7 +64,9 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             last_exc: typing.Optional[Exception] = None
             for attempt in range(3):
                 try:
-                    return await coro_factory()
+                    # A dead connection would otherwise hang for aiohttp's 5 minutes
+                    # while the game's action lock is held.
+                    return await _bounded(coro_factory())
                 except discord.DiscordServerError as e:
                     last_exc = e
                 except discord.HTTPException as e:
@@ -62,6 +74,8 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                         last_exc = e
                     else:
                         raise
+                except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
+                    last_exc = e
                 if attempt < 2:
                     await asyncio.sleep(0.6 * (attempt + 1))
             logger.warning("Discord API 臨時失敗（%s）重試後仍失敗: %s", action, last_exc)
@@ -280,7 +294,23 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             self.last_action = now
             return True
 
+        async def _ack(self, inter):
+            """Acknowledge a button press; on a network failure keep playing without it.
+
+            Returns the interaction to render through, or None to edit the game's own
+            message (which still works: it was returned by an earlier interaction).
+            """
+            try:
+                await _bounded(inter.response.defer())
+                return inter
+            except Exception:
+                logger.warning("21點按鈕回應失敗，改用原訊息繼續 session=%s user=%s",
+                               self.session_id, self.user.id, exc_info=True)
+                return None
+
         async def _edit(self, message=None, extra_msg="", interaction: discord.Interaction = None, done=False, res="", profit=0, animating=False):
+            if interaction is None and message is None:
+                message = self.message
             try:
                 if interaction:
                     await send_game(interaction.channel, self, interaction=interaction, done=done, res=res, profit=profit, animating=animating, extra_msg=extra_msg)
@@ -328,6 +358,8 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         async def end(self, res, prof, win=False, is_push=False, message_obj=None, interaction=None, exp_gain=0, exp_detail=""):
             if getattr(self, "_game_over", False):
                 return
+            if interaction is None and message_obj is None:
+                message_obj = self.message
             self._pending_settlement = self._pending_settlement or (res, prof, win, is_push, exp_gain, exp_detail)
             res, prof, win, is_push, exp_gain, exp_detail = self._pending_settlement
             total_p = prof + getattr(self, "side_p", 0)
@@ -345,8 +377,12 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                             credits[beneficiary] = credits.get(beneficiary, 0) + share
                             reasons.setdefault(beneficiary, []).append(
                                 [share, f"{domain_sync.CASINO_RECOVERY_SHARE_REASON_PREFIX}｜21點回收切割"])
+                    started = time.monotonic()
                     receipt = await store.finish(self.session_id, credits, {uid: (win, total_p, is_push)}, reasons,
                                                  experience={uid: exp_gain})
+                    took = time.monotonic() - started
+                    if took > 5:
+                        logger.warning("21點結算寫入很慢 %.1f 秒 session=%s", took, self.session_id)
                     exp_gain = int(receipt.get("experience", {}).get(uid, 0))
                     if uid not in receipt["results"]:
                         res, prof, exp_gain = "牌局已中斷，已依紀錄退回注金。", 0, 0
@@ -464,16 +500,16 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
-                await inter.response.defer()
+                it = await self._ack(inter)
                 self.p_hand.append(self.deck.pop())
                 self.update_buttons()
                 ps = calculate_score(self.p_hand)
                 if ps > 21 or len(self.p_hand) == 5:
                     if ps > 21:
                         self.hand_results[self.current_hand] = ("爆牌輸了", -self.hand_bets[self.current_hand], False)
-                    await self.advance_hand(interaction=inter, message_obj=inter.message)
+                    await self.advance_hand(interaction=it, message_obj=self.message)
                 else:
-                    await self._edit(interaction=inter)
+                    await self._edit(interaction=it)
 
         async def on_timeout(self):
             async with self._action_lock:
@@ -482,6 +518,7 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                                    exp_gain=self._pending_settlement[4], exp_detail=self._pending_settlement[5])
                     return
                 if not getattr(self, "_game_over", False) and self.message:
+                    logger.info("21點逾時自動結算 session=%s user=%s", self.session_id, self.user.id)
                     # Resolve the existing hands instead of silently abandoning a paid game.
                     while self.current_hand < len(self.hands) - 1:
                         self.current_hand += 1
@@ -492,24 +529,24 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
-                await inter.response.defer()
-                await self.advance_hand(interaction=inter, message_obj=inter.message)
+                it = await self._ack(inter)
+                await self.advance_hand(interaction=it, message_obj=self.message)
 
         @discord.ui.button(label="投降", style=discord.ButtonStyle.secondary)
         async def surrender(self, inter, btn):
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
-                await inter.response.defer()
+                it = await self._ack(inter)
                 self.hand_results[self.current_hand] = ("這樣就投降了嗎，雜魚～", -(self.hand_bets[self.current_hand] // 2), False)
-                await self.advance_hand(interaction=inter, message_obj=inter.message)
+                await self.advance_hand(interaction=it, message_obj=self.message)
 
         @discord.ui.button(label="雙倍", style=discord.ButtonStyle.primary)
         async def double_down(self, inter, btn):
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
-                await inter.response.defer()
+                it = await self._ack(inter)
                 extra_cost = self.hand_bets[self.current_hand]
                 if not await debit_game(inter, self.user.id, extra_cost, "21點雙倍加注", self.session_id):
                     return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
@@ -518,21 +555,21 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 self.p_hand.append(self.deck.pop())
                 if calculate_score(self.p_hand) > 21:
                     self.hand_results[self.current_hand] = ("你爆牌囉～小丑～", -self.hand_bets[self.current_hand], False)
-                await self.advance_hand(interaction=inter, message_obj=inter.message)
+                await self.advance_hand(interaction=it, message_obj=self.message)
 
         @discord.ui.button(label="分牌", style=discord.ButtonStyle.primary)
         async def split(self, inter, btn):
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
-                await inter.response.defer()
+                it = await self._ack(inter)
                 if not await debit_game(inter, self.user.id, self.bet, "21點分牌加注", self.session_id):
                     return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
                 self.total_deducted += self.bet
                 self.is_split, c1, c2 = True, self.hands[0][0], self.hands[0][1]
                 self.hands, self.hand_results, self.hand_bets = [[c1, self.deck.pop()], [c2, self.deck.pop()]], [None, None], [self.bet, self.bet]
                 self.update_buttons()
-                await self._edit(interaction=inter, extra_msg="✌️ 你選擇了分牌！")
+                await self._edit(interaction=it, extra_msg="✌️ 你選擇了分牌！")
                 if calculate_score(self.p_hand) == 21:
                     await asyncio.sleep(1.5)
                     await self.advance_hand(interaction=None, message_obj=self.message)

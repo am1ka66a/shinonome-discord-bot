@@ -43,6 +43,16 @@ def save_setting(key, value):
             c.execute("INSERT INTO bot_settings (setting_key,value_json) VALUES (%s,%s)", (key, json.dumps(value)))
 
 
+def _game_stage(data) -> str:
+    """A short description of a saved blackjack table (or a hint for other games)."""
+    if not isinstance(data, dict) or "hands" not in data:
+        return f"payload 欄位={sorted(data)[:8] if isinstance(data, dict) else type(data).__name__}"
+    hands = data.get("hands") or []
+    return (f"第 {int(data.get('current_hand', 0)) + 1}/{len(hands)} 手 "
+            f"玩家牌數={[len(h) for h in hands]} 莊家牌數={len(data.get('dealer') or [])} "
+            f"手牌結果={data.get('hand_results')} 已扣={data.get('total_deducted')}")
+
+
 class InsufficientFunds(ValueError):
     pass
 
@@ -208,10 +218,11 @@ class GameStore:
         return recovered
 
     def recover_one(self, sid, startup):
+        log = logging.getLogger(__name__)
         with db_cursor(commit=True) as c:
-            phase, escrow, _, _, expires = self._read(c, sid)
-            c.execute("SELECT owner_id FROM bot_game_sessions WHERE session_id=%s", (sid,))
-            owner = c.fetchone()[0]
+            phase, escrow, data, _, expires = self._read(c, sid)
+            c.execute("SELECT owner_id, kind FROM bot_game_sessions WHERE session_id=%s", (sid,))
+            owner, kind = c.fetchone()
             # Recheck under the row lock: a live callback may have extended
             # its deadline after the initial scan.
             if phase == "active":
@@ -219,7 +230,13 @@ class GameStore:
                     return False
                 intent = {"credits": escrow, "results": {}, "reason": "中斷／逾時遊戲退回剩餘注金"}
                 c.execute("UPDATE bot_game_sessions SET phase='settling',settlement=%s WHERE session_id=%s", (json.dumps(intent), sid))
-            elif phase != "settling":
+                # A game nobody finished: say where it stopped, so the cause can be found.
+                log.warning("遊戲未結算，退回注金 session=%s kind=%s 重啟=%s 注金=%s 停在=%s",
+                            sid, kind, startup and owner != self.owner_id, escrow, _game_stage(data))
+            elif phase == "settling":
+                # Usually a live settlement caught between its two steps; harmless.
+                log.info("補完已準備好的結算 session=%s kind=%s", sid, kind)
+            else:
                 return False
         self.apply(sid)
         return True
