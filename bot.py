@@ -196,7 +196,8 @@ async def game_recovery_task():
     while not bot.is_closed():
         try:
             recovered = await bot.game_store.call("recover", startup)
-            startup = False
+            if getattr(bot.game_store, "last_recover_errors", 0) == 0:
+                startup = False
             if recovered:
                 logger.info("已恢復 %s 筆遊戲結算／退款", recovered)
         except Exception:
@@ -297,11 +298,22 @@ _event_tasks["reconcile_watch_task"] = reconcile_watch_task
 async def xiaomi_wallet_task():
     await bot._db_ready_event.wait()
     await bot.wait_until_ready()
-    await bot.xiaomi.prime()  # only 100M steps passed from now on get an apology
-    # Today's red packet winners and AI chat count survive a deploy.
-    await bot.xiaomi.restore_daily()
-    if bot.ai_chat is not None:
-        await bot.ai_chat.restore_daily()
+    primed = False
+    wallet_restored = False
+    chat_restored = bot.ai_chat is None
+    delay = 5
+    while not bot.is_closed() and not (primed and wallet_restored and chat_restored):
+        if not primed:
+            primed = bool(await bot.xiaomi.prime())
+        if not wallet_restored:
+            wallet_restored = bool(await bot.xiaomi.restore_daily())
+        if not chat_restored and bot.ai_chat is not None:
+            chat_restored = bool(await bot.ai_chat.restore_daily())
+        if primed and wallet_restored and chat_restored:
+            break
+        logger.warning("小咪每日狀態還原未完成，%s 秒後重試", delay)
+        await asyncio.sleep(delay)
+        delay = min(30, delay * 2)
     await asyncio.Event().wait()
 
 
@@ -438,7 +450,17 @@ except discord.errors.PrivilegedIntentsRequired:
         sys.stderr.flush()
         try:
             entrypoint = os.environ.get("SHINONOME_LOCAL_LAUNCHER") or os.path.abspath(sys.argv[0])
-            os.execv(sys.executable, [sys.executable, entrypoint, *sys.argv[1:]])
+            if os.name == "nt":
+                if os.environ.get("SHINONOME_LOCAL_LAUNCHER"):
+                    logger.critical(
+                        "本機啟動器執行中（已持有 bot.lock），無法直接覆寫重啟；"
+                        "請在 .env 設定 DISCORD_MEMBERS_INTENT=false 後重新執行 run-local.cmd。"
+                    )
+                else:
+                    import subprocess
+                    sys.exit(subprocess.call([sys.executable, entrypoint, *sys.argv[1:]]))
+            else:
+                os.execv(sys.executable, [sys.executable, entrypoint, *sys.argv[1:]])
         except OSError:
             logger.exception("降級重啟失敗，只能結束程序。")
     raise

@@ -59,6 +59,7 @@ def finalize_due_rounds_sync(now: typing.Optional[datetime.datetime] = None) -> 
             "WHERE drawn_at IS NULL ORDER BY week_key ASC"
         )
         pending = c.fetchall() or []
+        c.close()
         for round_key, pool_amount, ticket_count, winner_id in pending:
             if winner_id:
                 continue
@@ -68,54 +69,59 @@ def finalize_due_rounds_sync(now: typing.Optional[datetime.datetime] = None) -> 
             if _day_sort_key(key_str) >= current_sort:
                 continue
             # Each round commits independently, so re-establish DBUtils' guard
-            # after the preceding round's commit before locking or paying.
+            # after the preceding round's commit before locking or paying, and
+            # open a fresh cursor bound to the (possibly reconnected) connection.
             begin_transaction(conn)
-            # Other commands and the background worker can finalize the same day.
-            # A locking read sees the latest committed state even under REPEATABLE READ.
-            c.execute(
-                "SELECT pool_amount, ticket_count, winner_id, drawn_at "
-                "FROM lottery_rounds WHERE week_key=%s FOR UPDATE",
-                (key_str,),
-            )
-            current = c.fetchone()
-            if not current or current[2] or current[3]:
-                conn.commit()
-                continue
-            pool_amount, ticket_count = current[:2]
-            tickets_total = int(ticket_count or 0)
-            pool = int(pool_amount or 0)
-            winner_uid = None
-            if tickets_total > 0 and pool > 0:
+            c = conn.cursor()
+            try:
+                # Other commands and the background worker can finalize the same day.
+                # A locking read sees the latest committed state even under REPEATABLE READ.
                 c.execute(
-                    "SELECT user_id, tickets FROM lottery_entries WHERE week_key=%s AND tickets > 0",
+                    "SELECT pool_amount, ticket_count, winner_id, drawn_at "
+                    "FROM lottery_rounds WHERE week_key=%s FOR UPDATE",
                     (key_str,),
                 )
-                entries = c.fetchall() or []
-                weights = [max(0, int(tix or 0)) for _, tix in entries]
-                if sum(weights):
-                    # Keep memory proportional to entrants, not total tickets.
-                    ticket = random.randrange(sum(weights))
-                    for (uid, _), weight in zip(entries, weights):
-                        ticket -= weight
-                        if ticket < 0:
-                            winner_uid = str(uid)
-                            break
-                    c.execute("SELECT user_id FROM users WHERE user_id=%s FOR UPDATE", (winner_uid,))
-                    if c.fetchone():
-                        change_balance(c, winner_uid, pool, f"日彩池開獎（{key_str}）")
-            c.execute(
-                "UPDATE lottery_rounds SET winner_id=%s, drawn_at=%s WHERE week_key=%s",
-                (winner_uid, now, key_str),
-            )
-            conn.commit()
-            results.append(
-                {
-                    "day_key": key_str,
-                    "pool": pool,
-                    "tickets": tickets_total,
-                    "winner_id": winner_uid,
-                }
-            )
+                current = c.fetchone()
+                if not current or current[2] or current[3]:
+                    conn.commit()
+                    continue
+                pool_amount, ticket_count = current[:2]
+                tickets_total = int(ticket_count or 0)
+                pool = int(pool_amount or 0)
+                winner_uid = None
+                if tickets_total > 0 and pool > 0:
+                    c.execute(
+                        "SELECT user_id, tickets FROM lottery_entries WHERE week_key=%s AND tickets > 0",
+                        (key_str,),
+                    )
+                    entries = c.fetchall() or []
+                    weights = [max(0, int(tix or 0)) for _, tix in entries]
+                    if sum(weights):
+                        # Keep memory proportional to entrants, not total tickets.
+                        ticket = random.randrange(sum(weights))
+                        for (uid, _), weight in zip(entries, weights):
+                            ticket -= weight
+                            if ticket < 0:
+                                winner_uid = str(uid)
+                                break
+                        c.execute("SELECT user_id FROM users WHERE user_id=%s FOR UPDATE", (winner_uid,))
+                        if c.fetchone():
+                            change_balance(c, winner_uid, pool, f"日彩池開獎（{key_str}）")
+                c.execute(
+                    "UPDATE lottery_rounds SET winner_id=%s, drawn_at=%s WHERE week_key=%s",
+                    (winner_uid, now, key_str),
+                )
+                conn.commit()
+                results.append(
+                    {
+                        "day_key": key_str,
+                        "pool": pool,
+                        "tickets": tickets_total,
+                        "winner_id": winner_uid,
+                    }
+                )
+            finally:
+                c.close()
     return results
 
 

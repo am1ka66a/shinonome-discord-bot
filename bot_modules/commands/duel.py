@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import random
 import time
 import typing
@@ -9,6 +10,26 @@ from discord import app_commands
 from bot_modules.ui.guards import serialized_action
 from bot_modules.runtime.policy import allowed
 from bot_modules.maintenance import active_game_action
+
+_LOGGER = logging.getLogger("shinonome_bot")
+
+
+async def _edit_match_message(message, channel=None, **kwargs):
+    """Edit via InteractionMessage first, falling back to channel partial message if webhook token expired."""
+    if message is None:
+        return None
+    try:
+        return await message.edit(**kwargs)
+    except discord.HTTPException as exc:
+        status = int(getattr(exc, "status", 0) or 0)
+        code = int(getattr(exc, "code", 0) or 0)
+        if status in (401, 404) or code in (10015, 50027):
+            target_ch = channel or getattr(message, "channel", None)
+            msg_id = getattr(message, "id", None)
+            if target_ch is not None and msg_id and hasattr(target_ch, "get_partial_message"):
+                partial = target_ch.get_partial_message(msg_id)
+                return await partial.edit(**kwargs)
+        raise
 
 
 def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
@@ -107,9 +128,14 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     if not funded:
                         await self._refund_challenger()
                         try:
-                            await self.message.edit(content=(
-                                f"❌ {self.opponent.mention} 沒有接受 {self.challenger.mention} 的 E 卡決鬥，"
-                                f"已退回挑戰者注金 `{self.bet:,}`。"), view=self)
+                            await _edit_match_message(
+                                self.message,
+                                channel,
+                                content=(
+                                    f"❌ {self.opponent.mention} 沒有接受 {self.challenger.mention} 的 E 卡決鬥，"
+                                    f"已退回挑戰者注金 `{self.bet:,}`。"),
+                                view=self,
+                            )
                         except Exception:
                             pass
                         self.stop()
@@ -120,9 +146,22 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     match.channel = channel
                     match.message = self.message
                     try:
-                        await self.message.edit(content=None, embed=match.build_selection_embed(), view=play)
+                        await _edit_match_message(
+                            self.message,
+                            channel,
+                            content=None,
+                            embed=match.build_selection_embed(),
+                            view=play,
+                        )
                     except Exception:
-                        pass
+                        _LOGGER.exception("E卡決鬥小咪接受後更新訊息失敗，立即退回雙方注金 session=%s", self.session_id)
+                        play.stop()
+                        self.stop()
+                        try:
+                            await match._refund_both("E卡決鬥開局發訊失敗退款")
+                        finally:
+                            _xiaomi_done(self.session_id, channel.id if channel else None)
+                        return
                     self.stop()
                     match.xiaomi_maybe_pick()
             await wallet.say(channel.id, "accept")
@@ -151,11 +190,22 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             play = EDuelPlayView(match)
             match.view = play
             match.channel = interaction.channel
-            await interaction.edit_original_response(
-                content=None,
-                embed=match.build_selection_embed(),
-                view=play,
-            )
+            try:
+                await interaction.edit_original_response(
+                    content=None,
+                    embed=match.build_selection_embed(),
+                    view=play,
+                )
+            except Exception:
+                _LOGGER.exception("E卡決鬥接受後更新訊息失敗，立即退回雙方注金 session=%s", self.session_id)
+                play.stop()
+                self.stop()
+                await match._refund_both("E卡決鬥開局發訊失敗退款")
+                try:
+                    await interaction_send(interaction, "❌ 決鬥畫面送出失敗，已自動退回雙方注金。", ephemeral=True)
+                except Exception:
+                    pass
+                return
             try:
                 match.message = await interaction.original_response()
             except Exception:
@@ -193,7 +243,9 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 child.disabled = True
             try:
                 if self.message:
-                    await self.message.edit(
+                    await _edit_match_message(
+                        self.message,
+                        getattr(self.message, "channel", None),
                         content=(
                             f"⌛ {self.opponent.mention} 未在時限內回應 {self.challenger.mention} 的 E 卡決鬥邀請，"
                             f"挑戰者注金 `{self.bet:,}` 已退回。"
@@ -413,16 +465,19 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
 
         async def _refresh_message(self) -> None:
             if store is not None and self.session_id:
-                await store.call("checkpoint", self.session_id, {
-                    "scores": self.scores, "hands": self.hands, "picks": self.picks,
-                    "game_no": self.game_no, "round_in_game": self.round_in_game,
-                    "history": self.round_history, "roles": self.game_roles,
-                })
+                try:
+                    await store.call("checkpoint", self.session_id, {
+                        "scores": self.scores, "hands": self.hands, "picks": self.picks,
+                        "game_no": self.game_no, "round_in_game": self.round_in_game,
+                        "history": self.round_history, "roles": self.game_roles,
+                    })
+                except Exception:
+                    _LOGGER.warning("E卡決鬥 checkpoint 寫入失敗，繼續刷新畫面 session=%s", self.session_id, exc_info=True)
             self.xiaomi_maybe_pick()
             if not self.message or not self.view:
                 return
             try:
-                await self.message.edit(embed=self.build_selection_embed(), view=self.view)
+                await _edit_match_message(self.message, self.channel, embed=self.build_selection_embed(), view=self.view)
             except Exception:
                 pass
 
@@ -554,7 +609,10 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 description=f"你出的是：{emoji} **{label}**\n等待對手出牌與翻牌結算…",
                 color=0x57F287,
             )
-            await interaction.response.edit_message(content=None, embed=confirm_emb, view=None)
+            try:
+                await interaction.response.edit_message(content=None, embed=confirm_emb, view=None)
+            except Exception:
+                _LOGGER.warning("E卡決鬥選牌確認訊息更新失敗，繼續推進回合 session=%s user=%s", self.session_id, picker_id, exc_info=True)
             if not self.settled and len(self.picks) < 2:
                 await self._refresh_message()
             if len(self.picks) == 2 and not self.settled:
@@ -622,7 +680,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     child.disabled = True
                 self.view.stop()
                 try:
-                    await self.message.edit(embed=self._build_final_embed(payouts), view=None)
+                    await _edit_match_message(self.message, self.channel, embed=self._build_final_embed(payouts), view=None)
                 except Exception:
                     pass
 
@@ -643,7 +701,9 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 for child in view.children:
                     child.disabled = True
                 if self.message:
-                    await self.message.edit(
+                    await _edit_match_message(
+                        self.message,
+                        self.channel,
                         content=(
                             f"⌛ E 卡決鬥逾時（第 {self.game_no} 大局・第 {self.round_in_game} 小局未完成；"
                             f"未選：{', '.join(pending) or '—'}）。雙方注金 `{self.bet:,}` 已退回。"
@@ -714,27 +774,35 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if not await debit(interaction, interaction.user.id, bet, session_id):
             return await interaction_send(
                 interaction,
-                f"❌ 你的餘額不足，需要 `{bet:,}` 東雲幣才能發起決鬥。",
+                f"❌ 餘額不足或賭場目前休息中，需要 `{bet:,}` 東雲幣才能發起決鬥。",
                 ephemeral=True,
             )
         view = EDuelInviteView(interaction.user, member, bet, session_id)
-        sent = await interaction_send(
-            interaction,
-            content=(
-                f"⚔️ {interaction.user.mention} 向 {member.mention} 發起 **E 卡決鬥**！\n"
-                f"注額：`{bet:,}` 東雲幣\n"
-                f"持牌：國王方 👑×1+🧑×4　奴隸方 🗡️×1+🧑×4\n"
-                f"勝：👑 > 🧑、🧑 > 🗡️、🗡️ > 👑\n"
-                f"計分：奴贏王 +3｜其餘決勝 +1\n"
-                f"規則：兩大局制，第一大局隨機分派陣營，第二大局交換；依積分分配彩池\n"
-                f"{member.mention} 請於 **120 秒** 內點 **接受** 或 **拒絕**。"
-            ),
-            view=view,
-        )
         try:
-            view.message = sent or await interaction.original_response()
+            sent = await interaction_send(
+                interaction,
+                content=(
+                    f"⚔️ {interaction.user.mention} 向 {member.mention} 發起 **E 卡決鬥**！\n"
+                    f"注額：`{bet:,}` 東雲幣\n"
+                    f"持牌：國王方 👑×1+🧑×4　奴隸方 🗡️×1+🧑×4\n"
+                    f"勝：👑 > 🧑、🧑 > 🗡️、🗡️ > 👑\n"
+                    f"計分：奴贏王 +3｜其餘決勝 +1\n"
+                    f"規則：兩大局制，第一大局隨機分派陣營，第二大局交換；依積分分配彩池\n"
+                    f"{member.mention} 請於 **120 秒** 內點 **接受** 或 **拒絕**。"
+                ),
+                view=view,
+            )
+            try:
+                view.message = sent or await interaction.original_response()
+            except Exception:
+                view.message = sent
         except Exception:
-            pass
+            _LOGGER.exception("E卡決鬥邀請訊息送出失敗，立即退回挑戰者注金 session=%s", session_id)
+            async with view._callback_lock:
+                view.resolved = True
+                view.stop()
+                await view._refund_challenger()
+            raise
         finally:
             view._message_ready.set()
 

@@ -700,18 +700,19 @@ class AIChat:
         except Exception:
             self.logger.exception("AI 聊天今日次數存檔失敗（這次重啟前仍有效）")
 
-    async def restore_daily(self) -> None:
+    async def restore_daily(self) -> bool:
         """After a restart, carry on from today's saved count instead of starting from zero."""
         if self.daily_store is None:
-            return
+            return True
         day = self.limiter.today()
         try:
             used = await asyncio.to_thread(self.daily_store.load_ai_used_sync, day)
         except Exception:
             self.logger.exception("讀取 AI 聊天今日次數失敗")
-            return
+            return False
         self.limiter.restore(day, used)
         self._sync_day()
+        return True
 
     async def _memories(self, author_id: int) -> typing.Tuple[typing.List[str], typing.List[str]]:
         """(server notes, the speaker's own notes); empty when there is no memory or the lookup fails."""

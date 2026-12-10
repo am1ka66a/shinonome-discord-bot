@@ -184,4 +184,7 @@ def run_migrations(conn):
             c.execute("INSERT INTO bot_schema_migrations (version) VALUES (%s)", (version,))
             conn.commit()
     finally:
-        c.execute("SELECT RELEASE_LOCK('shinonome:schema')")
+        try:
+            c.execute("SELECT RELEASE_LOCK('shinonome:schema')")
+        except Exception:
+            pass

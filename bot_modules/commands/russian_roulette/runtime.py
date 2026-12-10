@@ -66,11 +66,22 @@ def disable_all(view: discord.ui.View) -> None:
 
 
 async def quiet_edit(message, **kwargs) -> None:
-    """Edit a match message when there is one; a failed edit is not worth stopping the game for."""
+    """Edit a match message when there is one; fall back to bot token if webhook token expired."""
     if message is None:
         return
-    with contextlib.suppress(Exception):
+    try:
         await message.edit(**kwargs)
+    except discord.HTTPException as exc:
+        status = int(getattr(exc, "status", 0) or 0)
+        code = int(getattr(exc, "code", 0) or 0)
+        if status in (401, 404) or code in (10015, 50027):
+            channel = getattr(message, "channel", None)
+            msg_id = getattr(message, "id", None)
+            if channel is not None and msg_id and hasattr(channel, "get_partial_message"):
+                with contextlib.suppress(Exception):
+                    await channel.get_partial_message(msg_id).edit(**kwargs)
+    except Exception:
+        pass
 
 
 async def remember_message(match, interaction) -> None:

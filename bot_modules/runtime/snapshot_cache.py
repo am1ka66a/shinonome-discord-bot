@@ -85,7 +85,8 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
                 return cached[1]
             rows = await db_to_thread(fetch_balance_leaderboard_snapshot)
             _lb_balance_cache = (now_ts, rows)
-            _leaderboard_snapshot_ready.set()
+            if _lb_level_cache is not None:
+                _leaderboard_snapshot_ready.set()
             return rows
 
     async def _get_level_leaderboard_rows_cached() -> typing.List[typing.Tuple]:

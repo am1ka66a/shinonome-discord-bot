@@ -92,7 +92,17 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     else:
                         await credit_balance_with_log_async(interaction.user.id, amount, f"搶紅包 #{self.packet_id}")
                 except ValueError as exc:
-                    return await interaction_send(interaction, str(exc), ephemeral=True)
+                    msg_text = str(exc)
+                    if "已關閉" in msg_text or "已搶完" in msg_text:
+                        self.closed = True
+                        for child in self.children:
+                            child.disabled = True
+                        self.stop()
+                        try:
+                            await interaction.message.edit(view=self)
+                        except Exception:
+                            pass
+                    return await interaction_send(interaction, msg_text, ephemeral=True)
                 except Exception:
                     logger.exception("紅包入帳失敗 packet_id=%s user=%s", self.packet_id, interaction.user.id)
                     return await interaction_send(interaction, "入帳失敗，這份紅包尚未扣除，請稍後再試。", ephemeral=True)
@@ -441,7 +451,7 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         else:
             paid = await try_deduct_balance_async(interaction.user.id, total_amount, "發送紅包扣款")
         if not paid:
-            return await interaction_send(interaction, "餘額不足，無法發紅包", ephemeral=True)
+            return await interaction_send(interaction, "餘額不足或賭場目前休息中，無法發紅包", ephemeral=True)
         view = RedPacketView(interaction.user.id, total_amount, count, session_id)
         view.timeout = timeout_seconds
         try:

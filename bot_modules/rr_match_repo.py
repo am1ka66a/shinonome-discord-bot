@@ -176,6 +176,9 @@ def unregister_match_users(match_id: str, user_ids: typing.Iterable[int]) -> Non
         for uid in user_ids:
             if _user_active.get(int(uid)) == mid:
                 del _user_active[int(uid)]
+        stale = [uid for uid, held in _user_active.items() if held == mid]
+        for uid in stale:
+            del _user_active[uid]
 
 
 def sync_match_users(match_id: str, user_ids: typing.Iterable[int]) -> None:

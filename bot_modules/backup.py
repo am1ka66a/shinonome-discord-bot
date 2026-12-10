@@ -22,6 +22,7 @@ def export_database(conn, output):
     rows = 0
     try:
         c = conn.cursor()
+        c.execute("SET SESSION time_zone = '+08:00'")
         c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         c.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         c.execute("SHOW FULL TABLES WHERE Table_type='BASE TABLE'")
@@ -45,7 +46,7 @@ def export_database(conn, output):
                         if not batch:
                             break
                         for row in batch:
-                            values = ",".join("X'" + value.hex() + "'" if isinstance(value, bytes) else conn.escape(value) for value in row)
+                            values = ",".join("X'" + bytes(value).hex() + "'" if isinstance(value, (bytes, bytearray)) else conn.escape(value) for value in row)
                             emit({"sql": prefix + values + ")"})
                             rows += 1
             for name in tables:
@@ -58,7 +59,10 @@ def export_database(conn, output):
         conn.rollback()  # End the read-only snapshot without changing production.
         temporary.replace(output)
     except BaseException:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         temporary.unlink(missing_ok=True)
         raise
     digest = hashlib.sha256()
@@ -82,7 +86,8 @@ def restore_test_database(conn, source):
     c.execute("SET FOREIGN_KEY_CHECKS=0")
     try:
         with gzip.open(source, "rt", encoding="utf-8") as stream:
-            if json.loads(next(stream)).get("format") != "shinonome-backup-v1":
+            first = next(stream, None)
+            if first is None or json.loads(first).get("format") != "shinonome-backup-v1":
                 raise ValueError("不支援的備份格式")
             completed = None
             for line in stream:
@@ -96,4 +101,7 @@ def restore_test_database(conn, source):
         conn.commit()
         return completed
     finally:
-        c.execute("SET FOREIGN_KEY_CHECKS=1")
+        try:
+            c.execute("SET FOREIGN_KEY_CHECKS=1")
+        except Exception:
+            pass

@@ -217,11 +217,14 @@ class GameStore:
                 c.execute("SELECT session_id FROM bot_game_sessions WHERE phase='settling' OR (phase='active' AND expires_at<=%s)", (int(time.time()),))
             ids = [row[0] for row in c.fetchall()]
         recovered = 0
+        errors = 0
         for sid in ids:
             try:
                 recovered += int(self.recover_one(sid, startup))
             except Exception:
+                errors += 1
                 logging.getLogger(__name__).exception("遊戲存檔等待下次重試 session=%s", sid)
+        self.last_recover_errors = errors
         return recovered
 
     def recover_one(self, sid, startup):

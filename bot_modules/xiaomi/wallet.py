@@ -178,26 +178,31 @@ class XiaomiWallet:
         except Exception:
             self.logger.exception("小咪紅包得主存檔失敗 user=%s（這次重啟前仍有效）", uid)
 
-    async def restore_daily(self) -> None:
+    async def restore_daily(self) -> bool:
         """After a restart, bring back who already got a red packet today."""
         if self.daily_store is None:
-            return
+            return True
         day = _tw_day()
         try:
             won = await asyncio.to_thread(self.daily_store.load_redpacket_winners_sync, day)
         except Exception:
             self.logger.exception("讀取今天的小咪紅包得主失敗")
-            return
+            return False
         if day != self.redpacket_day:
             self.redpacket_day, self.redpacket_won = day, set()
             self.redpacket_last_ask.clear()
         self.redpacket_won |= won
+        return True
 
-    async def prime(self) -> None:
+    async def prime(self) -> bool:
         """Remember how far her spending already is, so only new 100M steps get an apology."""
+        if self.notified_level is not None:
+            return True
         spent = await self._spent()
-        if spent is not None and self.notified_level is None:
-            self.notified_level = loss_level(spent)
+        if spent is None:
+            return False
+        self.notified_level = loss_level(spent)
+        return True
 
     async def check_apology(self, channel_id: typing.Optional[int] = None) -> None:
         """Apologize in the game's channel each time her spending passes another 100,000,000."""

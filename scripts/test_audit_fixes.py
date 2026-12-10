@@ -1,10 +1,11 @@
 """Regression tests for audited bug fixes (Batch 1: High severity)."""
 import datetime
+import os
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,12 +16,14 @@ from discord.ext import commands
 from bot_modules import (
     admin_commands,
     bot_core,
+    db,
     discord_logging,
     economy_repo,
     game_repo,
     lottery_repo,
     maintenance,
     rob_repo,
+    rr_match_repo,
     rr_repo,
     state_repo,
     user_repo,
@@ -778,6 +781,216 @@ class Phase2SecurityEconomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["win"])
         self.assertEqual(conn.db.execute("SELECT balance FROM users WHERE user_id='1'").fetchone()[0], 9000)
         self.assertEqual(conn.db.execute("SELECT balance FROM users WHERE user_id='9'").fetchone()[0], 100)
+
+
+class Phase3DbGamesRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    def test_db_url_unquote_and_transient_codes_and_begin_retry(self):
+        with patch.dict(os.environ, {"MYSQL_URL": "mysql://u%401:p%40%2F%25word@db.example:3307/my%20db"}, clear=True):
+            kw = db._mysql_connect_kwargs()
+        self.assertEqual(kw["user"], "u@1")
+        self.assertEqual(kw["password"], "p@/%word")
+        self.assertEqual(kw["database"], "my db")
+
+        # Deadlock (1213) and lock wait timeout (1205) must NOT be treated as fatal connection loss
+        self.assertFalse(db.is_transient_db_error(db.pymysql.OperationalError(1213, "Deadlock")))
+        self.assertFalse(db.is_transient_db_error(db.pymysql.OperationalError(1205, "Lock wait timeout")))
+        # Non-DB ValueError containing "(0, '')" must NOT be treated as transient DB error
+        self.assertFalse(db.is_transient_db_error(ValueError("bad (0, '')")))
+        for code in (1040, 1053, 1290, 1927, 2006, 2013):
+            self.assertTrue(db.is_transient_db_error(db.pymysql.OperationalError(code, "transient")))
+
+        # begin_transaction retries once after clearing _last_verified_query on transient drop
+        raw = SimpleNamespace(_last_verified_query=123.4)
+        inner = SimpleNamespace(_con=raw, _transaction=False)
+        calls = {"begin": 0, "cursor": 0}
+
+        class FakeConn:
+            def __init__(self):
+                self._con = inner
+            def cursor(self):
+                calls["cursor"] += 1
+                return SimpleNamespace(close=lambda: None)
+            def begin(self):
+                calls["begin"] += 1
+                inner._transaction = True
+                if calls["begin"] == 1:
+                    raise db.pymysql.InterfaceError(0, "")
+
+        db.begin_transaction(FakeConn())
+        self.assertEqual(calls["begin"], 2)
+        self.assertEqual(calls["cursor"], 2)
+        self.assertIsNone(raw._last_verified_query)
+
+        # db_conn skips conn.rollback() when discarding a broken connection
+        rb = Mock()
+        fake = SimpleNamespace(
+            rollback=rb,
+            close=Mock(),
+            _con=SimpleNamespace(close=Mock()),
+        )
+        with self.assertRaises(db.pymysql.InterfaceError):
+            with db.db_conn(connect=lambda: fake, transaction=False):
+                raise db.pymysql.InterfaceError(0, "")
+        rb.assert_not_called()
+        fake._con.close.assert_called_once()
+        fake.close.assert_called_once()
+
+    def test_migrations_release_lock_error_does_not_mask_original(self):
+        from bot_modules import migrations
+        conn = MagicMock()
+        cur = conn.cursor.return_value
+        cur.fetchone.return_value = (1,)
+        cur.fetchall.return_value = []
+
+        def execute(sql, *args):
+            if "RELEASE_LOCK" in sql:
+                raise db.pymysql.OperationalError(2006, "gone away")
+            if sql.startswith("ALTER TABLE"):
+                raise db.pymysql.OperationalError(1142, "permission denied")
+
+        cur.execute.side_effect = execute
+        with self.assertRaises(db.pymysql.OperationalError) as ctx:
+            migrations.run_migrations(conn)
+        self.assertEqual(ctx.exception.args[0], 1142)
+
+    def test_backup_timezone_bytearray_and_empty_restore(self):
+        import gzip
+        import tempfile
+        from bot_modules import backup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "test.sql.gz"
+            executed = []
+
+            class FakeSSCursor:
+                description = [("id",), ("blob_col",)]
+                def __init__(self):
+                    self._done = False
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    pass
+                def execute(self, sql):
+                    executed.append(sql)
+                def fetchmany(self, n):
+                    if self._done:
+                        return []
+                    self._done = True
+                    return [(1, bytearray(b"\xde\xad"))]
+
+            class FakeCursor:
+                def execute(self, sql):
+                    executed.append(sql)
+                    self._last = sql
+                def fetchall(self):
+                    return [("t1",)]
+                def fetchone(self):
+                    return ("t1", "CREATE TABLE `t1` (`id` INT)")
+
+            class FakeConn:
+                def cursor(self, cls=None):
+                    return FakeSSCursor() if cls is not None else FakeCursor()
+                def escape(self, val):
+                    return repr(val)
+                def rollback(self):
+                    executed.append("ROLLBACK")
+
+            backup.export_database(FakeConn(), out)
+            self.assertIn("SET SESSION time_zone = '+08:00'", executed)
+            with gzip.open(out, "rt", encoding="utf-8") as fh:
+                content = fh.read()
+            self.assertIn("X'dead'", content)
+
+            # Empty gzip stream raises ValueError instead of StopIteration
+            empty_gz = Path(tmp) / "empty.sql.gz"
+            with gzip.open(empty_gz, "wt", encoding="utf-8"):
+                pass
+            restore_conn = MagicMock()
+            restore_conn.host = "127.0.0.1"
+            restore_cur = restore_conn.cursor.return_value
+            restore_cur.fetchone.return_value = ("shinonome_restore_test",)
+            restore_cur.fetchall.return_value = []
+            with self.assertRaises(ValueError):
+                backup.restore_test_database(restore_conn, empty_gz)
+
+    def test_rr_unregister_clears_stale_entries_even_with_empty_user_list(self):
+        rr_match_repo.sync_match_users("m-stale", [701, 702])
+        self.assertEqual(rr_match_repo.user_active_match_id(701), "m-stale")
+        rr_match_repo.unregister_match_users("m-stale", [])
+        self.assertIsNone(rr_match_repo.user_active_match_id(701))
+        self.assertIsNone(rr_match_repo.user_active_match_id(702))
+
+    async def test_webhook_token_expiry_fallback_and_duel_edit_failure_does_not_deadlock(self):
+        from bot_modules.commands import duel as duel_cmd
+        from bot_modules.commands.russian_roulette import runtime as rr_runtime
+
+        partial_msg = SimpleNamespace(edit=AsyncMock(return_value="partial-ok"))
+        channel = SimpleNamespace(get_partial_message=Mock(return_value=partial_msg))
+        expired_exc = discord.HTTPException(SimpleNamespace(status=401, reason="Unauthorized"), {"code": 50027, "message": "Invalid Webhook Token"})
+        expired_msg = SimpleNamespace(id=555, channel=channel, edit=AsyncMock(side_effect=expired_exc))
+
+        res = await duel_cmd._edit_match_message(expired_msg, channel, content="updated")
+        self.assertEqual(res, "partial-ok")
+        partial_msg.edit.assert_awaited_once_with(content="updated")
+
+        partial_msg.edit.reset_mock()
+        await rr_runtime.quiet_edit(expired_msg, content="rr-updated")
+        partial_msg.edit.assert_awaited_once_with(content="rr-updated")
+
+    def test_discord_logging_bad_channel_id_and_relay_meta_cap(self):
+        from bot_modules import discord_logging
+        from bot_modules.runtime import relay
+
+        old_installed = discord_logging._installed
+        discord_logging._installed = False
+        try:
+            with patch.dict(os.environ, {"LOG_DISCORD_CHANNEL_ID": "false"}):
+                discord_logging.register_discord_log_handler(MagicMock(), MagicMock(), default_channel_id=123)
+            self.assertFalse(discord_logging._installed)
+        finally:
+            discord_logging._installed = old_installed
+
+        relay._relay_forward_meta.clear()
+        for i in range(relay._MAX_RELAY_FORWARD_META + 50):
+            relay._remember_relay_meta(i, (1, True, 0, 0, 0))
+        self.assertEqual(len(relay._relay_forward_meta), relay._MAX_RELAY_FORWARD_META)
+        self.assertNotIn(0, relay._relay_forward_meta)
+        relay._relay_forward_meta.clear()
+
+    async def test_on_ready_syncs_commands_once_and_only_dev_guild(self):
+        from bot_modules import bot_core
+
+        handlers = {}
+
+        class FakeBot:
+            def __init__(self):
+                self.user = "Shinonome#0001"
+                self.guilds = [SimpleNamespace(id=101), SimpleNamespace(id=202)]
+                self._dev_relay_guild_id = 101
+                self.tree = SimpleNamespace(sync=AsyncMock(return_value=[]))
+            def event(self, fn):
+                handlers[fn.__name__] = fn
+                return fn
+            def is_closed(self):
+                return False
+
+        fake_bot = FakeBot()
+        bot_core.register_on_ready(
+            fake_bot,
+            logger=MagicMock(),
+            dm_relay_channel_id=1,
+            init_db=lambda: None,
+            discord_log_register=lambda *a, **kw: None,
+            event_tasks={},
+            snapshot_cache_tasks={},
+        )
+        await handlers["on_ready"]()
+        await handlers["on_ready"]()
+        # Global sync once + dev guild 101 once = 2 total calls (never guild 202, never repeated on reconnect)
+        self.assertEqual(fake_bot.tree.sync.await_count, 2)
+        guild_calls = [c.kwargs.get("guild") for c in fake_bot.tree.sync.await_args_list if c.kwargs.get("guild")]
+        self.assertEqual(len(guild_calls), 1)
+        self.assertEqual(guild_calls[0].id, 101)
 
 
 if __name__ == "__main__":

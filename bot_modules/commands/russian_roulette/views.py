@@ -335,6 +335,7 @@ class RrInviteView(RrView):
         if self.resolved or m.settled:
             return await rt.interaction_defer_if_needed(interaction, thinking=False)
         self.resolved = True
+        await m.refund_participants("俄羅斯輪盤邀請撤回退款", [m.challenger_id])
         disable_all(self)
         await interaction.edit_original_response(
             content=(
@@ -344,7 +345,6 @@ class RrInviteView(RrView):
             embed=None,
             view=self,
         )
-        await m.refund_participants("俄羅斯輪盤邀請撤回退款", [m.challenger_id])
         self.stop()
 
     @match_action
@@ -372,33 +372,34 @@ class RrRoyaleLobbyView(RrView):
         rt = self.rt
         await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
-        async with m.lock:
-            if m.lobby_started or m.settled:
-                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
-            uid = interaction.user.id
-            if uid == m.host_id:
-                return await rt.interaction_send(interaction, "主持人無需重複加入。", ephemeral=True)
-            if uid in m.participant_ids:
-                return await rt.interaction_send(interaction, "你已經在名單裡。", ephemeral=True)
-            if len(m.participant_ids) >= RR_ROYALE_MAX_PLAYERS:
-                return await rt.interaction_send(interaction, "名額已滿。", ephemeral=True)
-            if rr_match_repo.user_active_match_id(uid):
-                return await rt.interaction_send(interaction, "你已有進行中的輪盤。", ephemeral=True)
-            candidate = m.to_payload()
-            candidate["participant_ids"] = [*m.participant_ids, uid]
-            candidate["alive_ids"] = list(candidate["participant_ids"])
-            candidate["stakes"][str(uid)] = m.bet_base
-            if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤淘汰賽入場", "lobby", candidate):
-                return await rt.interaction_send(interaction,
-                    f"❌ 餘額不足，需要 `{m.bet_base:,}` 東雲幣。",
-                    ephemeral=True,
-                )
-            m.participant_ids.append(uid)
-            m.stakes[uid] = m.bet_base
-            m.alive_ids = list(m.participant_ids)
-            await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
-            await remember_message(m, interaction)
-            await m.persist("lobby")
+        with active_game_action(rt.bot):
+            async with m.lock:
+                if m.lobby_started or m.settled:
+                    return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+                uid = interaction.user.id
+                if uid == m.host_id:
+                    return await rt.interaction_send(interaction, "主持人無需重複加入。", ephemeral=True)
+                if uid in m.participant_ids:
+                    return await rt.interaction_send(interaction, "你已經在名單裡。", ephemeral=True)
+                if len(m.participant_ids) >= RR_ROYALE_MAX_PLAYERS:
+                    return await rt.interaction_send(interaction, "名額已滿。", ephemeral=True)
+                if rr_match_repo.user_active_match_id(uid):
+                    return await rt.interaction_send(interaction, "你已有進行中的輪盤。", ephemeral=True)
+                candidate = m.to_payload()
+                candidate["participant_ids"] = [*m.participant_ids, uid]
+                candidate["alive_ids"] = list(candidate["participant_ids"])
+                candidate["stakes"][str(uid)] = m.bet_base
+                if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤淘汰賽入場", "lobby", candidate):
+                    return await rt.interaction_send(interaction,
+                        f"❌ 餘額不足，需要 `{m.bet_base:,}` 東雲幣。",
+                        ephemeral=True,
+                    )
+                m.participant_ids.append(uid)
+                m.stakes[uid] = m.bet_base
+                m.alive_ids = list(m.participant_ids)
+                await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
+                await remember_message(m, interaction)
+                await m.persist("lobby")
 
     @discord.ui.button(label="🤖 邀請小咪", style=discord.ButtonStyle.primary)
     async def invite_xiaomi(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -415,32 +416,33 @@ class RrRoyaleLobbyView(RrView):
         wallet = rt.xiaomi()
         if wallet is None or bot.user is None:
             return await rt.interaction_send(interaction, "小咪現在不能參加。", ephemeral=True)
-        async with m.lock:
-            if m.lobby_started or m.settled:
-                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
-            if bot.user.id in m.participant_ids:
-                return await rt.interaction_send(interaction, "小咪已經在名單裡了。", ephemeral=True)
-            if len(m.participant_ids) >= RR_ROYALE_MAX_PLAYERS:
-                return await rt.interaction_send(interaction, "名額已滿。", ephemeral=True)
-            if rr_match_repo.user_active_match_id(bot.user.id):
-                rt.schedule(wallet.say(m.channel_id, "busy"))
-                return await rt.interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
-            if not await wallet.top_up(m.bet_base, m.channel_id):
-                rt.schedule(wallet.say(m.channel_id, "broke"))
-                return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
-            uid = bot.user.id
-            candidate = m.to_payload()
-            candidate["participant_ids"] = [*m.participant_ids, uid]
-            candidate["alive_ids"] = list(candidate["participant_ids"])
-            candidate["stakes"][str(uid)] = m.bet_base
-            if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤淘汰賽入場", "lobby", candidate):
-                return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
-            m.participant_ids.append(uid)
-            m.stakes[uid] = m.bet_base
-            m.alive_ids = list(m.participant_ids)
-            await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
-            await remember_message(m, interaction)
-            await m.persist("lobby")
+        with active_game_action(bot):
+            async with m.lock:
+                if m.lobby_started or m.settled:
+                    return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+                if bot.user.id in m.participant_ids:
+                    return await rt.interaction_send(interaction, "小咪已經在名單裡了。", ephemeral=True)
+                if len(m.participant_ids) >= RR_ROYALE_MAX_PLAYERS:
+                    return await rt.interaction_send(interaction, "名額已滿。", ephemeral=True)
+                if rr_match_repo.user_active_match_id(bot.user.id):
+                    rt.schedule(wallet.say(m.channel_id, "busy"))
+                    return await rt.interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
+                if not await wallet.top_up(m.bet_base, m.channel_id):
+                    rt.schedule(wallet.say(m.channel_id, "broke"))
+                    return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
+                uid = bot.user.id
+                candidate = m.to_payload()
+                candidate["participant_ids"] = [*m.participant_ids, uid]
+                candidate["alive_ids"] = list(candidate["participant_ids"])
+                candidate["stakes"][str(uid)] = m.bet_base
+                if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤淘汰賽入場", "lobby", candidate):
+                    return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
+                m.participant_ids.append(uid)
+                m.stakes[uid] = m.bet_base
+                m.alive_ids = list(m.participant_ids)
+                await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
+                await remember_message(m, interaction)
+                await m.persist("lobby")
         rt.schedule(wallet.say(m.channel_id, "join"))
 
     @discord.ui.button(label="🚪 退賽", style=discord.ButtonStyle.secondary)
@@ -449,22 +451,23 @@ class RrRoyaleLobbyView(RrView):
         await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
         uid = interaction.user.id
-        async with m.lock:
-            if m.lobby_started or m.settled:
-                return await rt.interaction_send(interaction, "這場已經開打了，無法退賽。", ephemeral=True)
-            if uid == m.host_id:
-                return await rt.interaction_send(interaction,
-                    "你是主持人，請改用 **🧹 解散** 解除組隊（會退款給所有人）。",
-                    ephemeral=True,
-                )
-            if uid not in m.participant_ids:
-                return await rt.interaction_send(interaction, "你不在這場的名單裡。", ephemeral=True)
-            refund = m.remove_participant(uid)
-            await m.settle_event(match_id=m.match_id, event_key=f"leave:{interaction.id}",
-                credits={uid: refund}, results={}, reason="俄羅斯輪盤淘汰賽退賽退款",
-                payload=m.to_payload(), finished=False, next_phase="lobby")
-            await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
-            await remember_message(m, interaction)
+        with active_game_action(rt.bot):
+            async with m.lock:
+                if m.lobby_started or m.settled:
+                    return await rt.interaction_send(interaction, "這場已經開打了，無法退賽。", ephemeral=True)
+                if uid == m.host_id:
+                    return await rt.interaction_send(interaction,
+                        "你是主持人，請改用 **🧹 解散** 解除組隊（會退款給所有人）。",
+                        ephemeral=True,
+                    )
+                if uid not in m.participant_ids:
+                    return await rt.interaction_send(interaction, "你不在這場的名單裡。", ephemeral=True)
+                refund = m.remove_participant(uid)
+                await m.settle_event(match_id=m.match_id, event_key=f"leave:{interaction.id}",
+                    credits={uid: refund}, results={}, reason="俄羅斯輪盤淘汰賽退賽退款",
+                    payload=m.to_payload(), finished=False, next_phase="lobby")
+                await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
+                await remember_message(m, interaction)
         await interaction.followup.send(f"🚪 已退出這場淘汰賽，退回 `{refund:,}` 東雲幣。", ephemeral=True)
 
     @discord.ui.button(label="🧹 解散", style=discord.ButtonStyle.secondary)
@@ -472,23 +475,24 @@ class RrRoyaleLobbyView(RrView):
         rt = self.rt
         await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
-        async with m.lock:
-            if m.lobby_started or m.settled:
-                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
-            if interaction.user.id != m.host_id:
-                return await rt.interaction_send(interaction, "只有主持人可以解散這場淘汰賽。", ephemeral=True)
-            refunded = list(m.participant_ids)
-            total = m.pot
-            await m.refund_participants("俄羅斯輪盤淘汰賽解散退款", refunded)
-            disable_all(self)
-            await interaction.edit_original_response(
-                content=(
-                    f"🧹 <@{m.host_id}> 解散了淘汰賽，"
-                    f"已退回共 `{total:,}` 東雲幣給 {len(refunded)} 位玩家。"
-                ),
-                embed=None,
-                view=self,
-            )
+        with active_game_action(rt.bot):
+            async with m.lock:
+                if m.lobby_started or m.settled:
+                    return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+                if interaction.user.id != m.host_id:
+                    return await rt.interaction_send(interaction, "只有主持人可以解散這場淘汰賽。", ephemeral=True)
+                refunded = list(m.participant_ids)
+                total = m.pot
+                await m.refund_participants("俄羅斯輪盤淘汰賽解散退款", refunded)
+                disable_all(self)
+                await interaction.edit_original_response(
+                    content=(
+                        f"🧹 <@{m.host_id}> 解散了淘汰賽，"
+                        f"已退回共 `{total:,}` 東雲幣給 {len(refunded)} 位玩家。"
+                    ),
+                    embed=None,
+                    view=self,
+                )
         self.stop()
 
     @discord.ui.button(label="🚀 開始", style=discord.ButtonStyle.danger)
@@ -496,43 +500,49 @@ class RrRoyaleLobbyView(RrView):
         rt = self.rt
         await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
-        async with m.lock:
-            if m.lobby_started or m.settled:
-                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
-            if interaction.user.id != m.host_id:
-                return await rt.interaction_send(interaction, "只有主持人可以開始。", ephemeral=True)
-            if len(m.participant_ids) < RR_ROYALE_MIN_PLAYERS:
-                return await rt.interaction_send(
-                    interaction,
-                    f"至少需要 {RR_ROYALE_MIN_PLAYERS} 人才能開始。",
-                    ephemeral=True,
+        with active_game_action(rt.bot):
+            async with m.lock:
+                if m.lobby_started or m.settled:
+                    return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+                if interaction.user.id != m.host_id:
+                    return await rt.interaction_send(interaction, "只有主持人可以開始。", ephemeral=True)
+                if len(m.participant_ids) < RR_ROYALE_MIN_PLAYERS:
+                    return await rt.interaction_send(
+                        interaction,
+                        f"至少需要 {RR_ROYALE_MIN_PLAYERS} 人才能開始。",
+                        ephemeral=True,
+                    )
+                m.lobby_started = True
+                m.configure_royale_gun()
+                m.turn_uid = random.choice(m.alive_ids)
+                play_view = RrShootView(m)
+                m.view = play_view
+                bullet_count = len(m.bullet_positions)
+                await interaction.edit_original_response(
+                    content=(
+                        f"🚀 淘汰賽開始！共 {len(m.participant_ids)} 人｜"
+                        f"**{m.chambers}** 膛 **{bullet_count}** 彈"
+                    ),
+                    embed=m.build_embed(interaction),
+                    view=play_view,
                 )
-            m.lobby_started = True
-            m.configure_royale_gun()
-            m.turn_uid = random.choice(m.alive_ids)
-            play_view = RrShootView(m)
-            m.view = play_view
-            bullet_count = len(m.bullet_positions)
-            await interaction.edit_original_response(
-                content=(
-                    f"🚀 淘汰賽開始！共 {len(m.participant_ids)} 人｜"
-                    f"**{m.chambers}** 膛 **{bullet_count}** 彈"
-                ),
-                embed=m.build_embed(interaction),
-                view=play_view,
-            )
-            await remember_message(m, interaction)
-            await m.persist("playing")
+                await remember_message(m, interaction)
+                await m.persist("playing")
         self.stop()
 
     async def on_timeout(self):
         m = self.match
-        async with m.lock:
-            if m.settled or m.lobby_started:
-                return
-            await m.refund_participants("俄羅斯輪盤淘汰賽報名逾時退款", m.participant_ids)
-            disable_all(self)
-            await quiet_edit(m.message, content="⌛ 淘汰賽報名逾時，已退款。", embed=None, view=self)
+        with active_game_action(self.rt.bot):
+            try:
+                async with m.lock:
+                    if m.settled or m.lobby_started:
+                        return
+                    await m.refund_participants("俄羅斯輪盤淘汰賽報名逾時退款", m.participant_ids)
+                    disable_all(self)
+                    await quiet_edit(m.message, content="⌛ 淘汰賽報名逾時，已退款。", embed=None, view=self)
+            except Exception:
+                m.request_restore()
+                raise
 
 
 class RrShootView(RrView):
@@ -559,6 +569,7 @@ class RrShootView(RrView):
         play_view = RrShootView(m)
         m.view = play_view
         await interaction.edit_original_response(embed=m.build_embed(interaction), view=play_view)
+        await remember_message(m, interaction)
         self.stop()
 
     async def _fire(self, interaction: discord.Interaction) -> None:
@@ -587,6 +598,7 @@ class RrShootView(RrView):
             embed=m.build_embed(interaction, awaiting_choice=True),
             view=choice_view,
         )
+        await remember_message(m, interaction)
         await m.persist("choice")
         self.stop()
 
@@ -626,6 +638,7 @@ class RrShootView(RrView):
         shoot_view = RrShootView(m)
         m.view = shoot_view
         await interaction.edit_original_response(embed=m.build_embed(interaction), view=shoot_view)
+        await remember_message(m, interaction)
         self.stop()
 
     @match_action
@@ -674,6 +687,7 @@ class RrChoiceView(RrView):
         shoot_view = RrShootView(m)
         m.view = shoot_view
         await interaction.edit_original_response(embed=m.build_embed(interaction), view=shoot_view)
+        await remember_message(m, interaction)
         await m.persist("playing")
         self.stop()
 
