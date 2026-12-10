@@ -101,6 +101,9 @@ class AsyncRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_expired_redpacket_cannot_be_claimed(self):
         view = self.redpacket()
         await view.on_timeout()
+        self.ctx['credit_balance_with_log_async'].assert_awaited_once()
+        self.assertEqual(self.ctx['credit_balance_with_log_async'].await_args.args[:2], (1, 100))
+        self.ctx['credit_balance_with_log_async'].reset_mock()
         await view.children[0].callback(interaction())
         self.ctx['credit_balance_with_log_async'].assert_not_awaited()
         view.stop()
@@ -398,9 +401,10 @@ class SqliteConnection:
     def __init__(self):
         self.db = sqlite3.connect(':memory:', check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
         self.db.create_function('GREATEST', -1, max)
-        self.db.execute('CREATE TABLE users (user_id TEXT PRIMARY KEY, balance INTEGER, total_games INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, total_profit INTEGER DEFAULT 0, level INTEGER DEFAULT 1, last_hourly_claim TIMESTAMP, hourly_bank INTEGER DEFAULT 0)')
+        self.db.execute('CREATE TABLE users (user_id TEXT PRIMARY KEY, balance INTEGER, total_games INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, total_profit INTEGER DEFAULT 0, level INTEGER DEFAULT 1, last_hourly_claim TIMESTAMP, hourly_bank INTEGER DEFAULT 0, startup_granted INTEGER DEFAULT 0)')
         self.db.execute('CREATE TABLE logs (id INTEGER PRIMARY KEY, user_id TEXT, amount INTEGER, reason TEXT)')
         self.db.execute('CREATE TABLE casino_logs (user_id TEXT, amount INTEGER, reason TEXT, source_log_id INTEGER)')
+        self.db.execute('CREATE TABLE lottery_rounds (week_key TEXT PRIMARY KEY, pool_amount INTEGER DEFAULT 0, ticket_count INTEGER DEFAULT 0, winner_id TEXT, drawn_at TIMESTAMP)')
         self.db.execute('CREATE TABLE russian_roulette_settlements (match_id TEXT, event_key TEXT, PRIMARY KEY(match_id,event_key))')
         self.db.execute('CREATE TABLE russian_roulette_active_matches (match_id TEXT PRIMARY KEY, phase TEXT, payload TEXT)')
         self.db.execute('CREATE TABLE russian_roulette_stats (user_id TEXT PRIMARY KEY, games INTEGER, wins INTEGER, profit INTEGER)')

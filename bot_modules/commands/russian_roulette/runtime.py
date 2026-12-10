@@ -34,8 +34,8 @@ class RouletteRuntime:
         self.xiaomi_tasks: typing.Set[asyncio.Task] = set()
         self.Match = None  # set by match.bind_match_class
 
-    async def ensure_user(self, uid: int) -> None:
-        await self.ensure_user_exists_async(uid, STARTING_BALANCE)
+    async def ensure_user(self, uid: int, initial_balance: int = STARTING_BALANCE) -> None:
+        await self.ensure_user_exists_async(uid, initial_balance)
 
     def xiaomi(self):
         return getattr(self.bot, "xiaomi", None)

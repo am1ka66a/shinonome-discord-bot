@@ -16,7 +16,7 @@ from bot_modules.discord_helpers import interaction_defer_if_needed, interaction
 GAME_STAKE_REASONS = (
     "21點開局扣款", "21點 All In 開局扣款", "21點雙倍加注", "21點分牌加注",
     "E卡決鬥下注", "發送紅包扣款", "拋硬幣下注",
-    "俄羅斯輪盤下注", "俄羅斯輪盤加注", "俄羅斯輪盤重賽下注",
+    "俄羅斯輪盤下注", "俄羅斯輪盤加注", "俄羅斯輪盤重賽下注", "俄羅斯輪盤淘汰賽入場",
 )
 _SESSION_KINDS = ("bj", "duel", "redpacket")
 
@@ -297,7 +297,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         member: typing.Optional[discord.Member] = None,
         user_id: typing.Optional[str] = None,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         m_user, err = await resolve_slash_target(
@@ -320,7 +320,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         member: typing.Optional[discord.Member] = None,
         user_id: typing.Optional[str] = None,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         m_user, err = await resolve_slash_target(
@@ -554,7 +554,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         member: typing.Optional[discord.Member] = None,
         user_id: typing.Optional[str] = None,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         target_user, err = await resolve_slash_target(
@@ -632,7 +632,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         clear_debt: bool = False,
         clear_wanted: bool = True,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         target_user, err = await resolve_slash_target(
@@ -692,7 +692,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         force="確認遊戲注金未被退回時才勾選，會略過已結算檢查",
     )
     async def admin_revert_tx_slash(interaction: discord.Interaction, tx_id: int, note: str = "", force: bool = False):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         if tx_id <= 0:
@@ -746,7 +746,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         user_id: typing.Optional[str] = None,
         limit: int = 20,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         limit = max(1, min(50, int(limit)))

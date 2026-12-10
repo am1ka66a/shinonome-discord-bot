@@ -53,6 +53,9 @@ def reset_balances(request_id, actor_id, target_balance, reset_stats=False):
         c.execute("SELECT match_id FROM russian_roulette_active_matches LIMIT 1 FOR UPDATE")
         if c.fetchone():
             raise ValueError("仍有輪盤遊戲，請先完成該場遊戲。")
+        c.execute("SELECT week_key FROM lottery_rounds WHERE drawn_at IS NULL AND pool_amount > 0 LIMIT 1 FOR UPDATE")
+        if c.fetchone():
+            raise ValueError("仍有未開獎的彩池注金，請等待開獎完成後再重置。")
         c.execute("SELECT user_id, COALESCE(balance,0), rescue_count, total_games, wins, total_profit FROM users ORDER BY user_id FOR UPDATE")
         rows = c.fetchall()
         delta_total = 0
@@ -62,9 +65,14 @@ def reset_balances(request_id, actor_id, target_balance, reset_stats=False):
                       (str(request_id), str(uid), json.dumps(snapshot)))
             delta = target_balance - int(before)
             delta_total += delta
-            if reset_stats:
+            if reset_stats and target_balance > 0:
+                c.execute("UPDATE users SET rescue_count=0,total_games=0,wins=0,total_profit=0,startup_granted=1 WHERE user_id=%s",
+                          (str(uid),))
+            elif reset_stats:
                 c.execute("UPDATE users SET rescue_count=0,total_games=0,wins=0,total_profit=0 WHERE user_id=%s",
                           (str(uid),))
+            elif target_balance > 0:
+                c.execute("UPDATE users SET startup_granted=1 WHERE user_id=%s", (str(uid),))
             change_balance(c, uid, delta, f"管理員重置｜actor={actor_id}｜op={request_id}")
         result = dict(accounts=len(rows), delta=delta_total, target_balance=target_balance)
         c.execute("INSERT INTO bot_admin_operations (request_id,actor_id,action,result_json) VALUES (%s,%s,%s,%s)",

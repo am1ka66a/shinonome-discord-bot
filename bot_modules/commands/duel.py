@@ -129,6 +129,8 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if self.resolved:
                 return await interaction.response.defer()
             await interaction_defer_if_needed(interaction, thinking=False)
+            if not _is_xiaomi(self.opponent.id):
+                await ensure_user_exists_async(self.opponent.id, 50000)
             if not await debit(interaction, self.opponent.id, self.bet, self.session_id):
                 return await interaction_send(interaction,
                     f"❌ 你的餘額不足，需要 `{self.bet:,}` 東雲幣才能接受此決鬥。",
@@ -699,7 +701,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await interaction_send(interaction, "注金需大於 0。", ephemeral=True)
         await interaction_defer_if_needed(interaction)
         await ensure_user_exists_async(interaction.user.id, 50000)
-        await ensure_user_exists_async(member.id, 50000)
+        await ensure_user_exists_async(member.id, 0)
         session_id = f"duel:{interaction.id}"
         if not await debit(interaction, interaction.user.id, bet, session_id):
             return await interaction_send(

@@ -162,6 +162,24 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         robber_name = interaction.user.display_name
         victim_name = member.display_name
 
+        def _rob_blocked_msg(res: typing.Dict[str, typing.Any]) -> str:
+            reason = res.get("reason")
+            if reason == "in_prison":
+                return "🔒 你在監獄裡無法搶劫。"
+            if reason == "not_criminal":
+                return "❌ 只有**搶匪**可以搶劫。請先用 `/role_choose` 選擇搶匪（criminal）。"
+            if reason == "rob_cooldown":
+                return f"⏳ 你剛搶過，請再等 `{int(res.get('mins') or 1)}` 分鐘。"
+            if reason == "target_too_poor":
+                return "對方太窮了，沒有東西可以搶。"
+            if reason == "robber_too_poor":
+                return "你的餘額低於 50,000，無法發起搶劫。"
+            if reason == "target_good_cert":
+                return "🪪 對方已啟用良民證，無法被搶劫。"
+            if reason == "victim_protected":
+                return f"對方目前有保護，請 `{int(res.get('mins') or 1)}` 分鐘後再試。"
+            return "對方及時把錢藏好了，這次搶劫失敗。"
+
         if success:
             success_result = await apply_rob_success_db_async(
                 interaction.user.id,
@@ -170,7 +188,7 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 success_rate_pct,
             )
             if not success_result.get("ok"):
-                return await interaction_send(interaction, "對方及時把錢藏好了，這次搶劫失敗。", ephemeral=True)
+                return await interaction_send(interaction, _rob_blocked_msg(success_result), ephemeral=True)
             _invalidate_wanted_caches(interaction.user.id, member.id)
             steal_amount = int(success_result["steal_amount"])
             wanted_info = success_result["wanted_info"]
@@ -181,6 +199,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             )
 
         fail_result = await apply_rob_fail_db_async(interaction.user.id, member.id, now)
+        if not fail_result.get("ok", True):
+            return await interaction_send(interaction, _rob_blocked_msg(fail_result), ephemeral=True)
         fail_penalty = int(fail_result["fail_penalty"])
         deducted = bool(fail_result["deducted"])
         if deducted:
@@ -190,7 +210,7 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             )
         return await interaction_send(
             interaction,
-            f"{robber_name}失手了! 反而被{victim_name}搶了`{fail_penalty:,}`東雲幣!（本次成功率約 {success_rate_pct}%）"
+            f"{robber_name}失手了! 原本會被{victim_name}反搶`{fail_penalty:,}`東雲幣，但因餘額不足未扣款。（本次成功率約 {success_rate_pct}%）"
         )
 
 
@@ -590,7 +610,17 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         )
         emb.add_field(name="目前餘額", value=f"`{new_bal:,}` 東雲幣", inline=False)
         _am = discord.AllowedMentions(users=[discord.Object(id=interaction.user.id)])
-        await interaction_send(interaction, embed=emb, ephemeral=False, allowed_mentions=_am)
+        announced = False
+        if interaction.channel is not None and hasattr(interaction.channel, "send"):
+            try:
+                await interaction.channel.send(embed=emb, allowed_mentions=_am)
+                announced = True
+            except Exception:
+                logger.exception("wanted_buyout: 頻道公告送出失敗 user=%s", interaction.user.id)
+        if announced:
+            await interaction_send(interaction, "✅ 通緝買斷已完成並公告至頻道。", ephemeral=True)
+        else:
+            await interaction_send(interaction, embed=emb, ephemeral=True, allowed_mentions=_am)
 
 
     @bot.tree.command(name="good_citizen", description="良民證：支付 5,000 萬啟用防搶；再支付 5,000 萬解除（兩者皆 24h 冷卻）")

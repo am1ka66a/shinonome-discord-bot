@@ -93,6 +93,55 @@ def load_rob_context(get_db_connection, lock_user_rows, user_role_value_func, ro
     }
 
 
+def _check_rob_preconditions(
+    c,
+    user_role_value_func,
+    robber_id: int,
+    target_id: int,
+    now,
+    *,
+    rob_cooldown_seconds: int,
+    victim_protect_seconds: int,
+    min_balance: int,
+) -> typing.Optional[typing.Dict[str, typing.Any]]:
+    """Re-verify robbery preconditions under active user row locks to prevent TOCTOU races."""
+    c.execute(
+        "SELECT COALESCE(in_prison,0), COALESCE(role,'civilian'), COALESCE(balance,0), last_rob FROM users WHERE user_id=%s FOR UPDATE",
+        (str(robber_id),),
+    )
+    rrow = c.fetchone() or (0, "civilian", 0, None)
+    c.execute(
+        "SELECT COALESCE(balance,0), last_robbed, COALESCE(good_citizen_cert_active,0) FROM users WHERE user_id=%s FOR UPDATE",
+        (str(target_id),),
+    )
+    trow = c.fetchone() or (0, None, 0)
+    in_prison = int(rrow[0] or 0)
+    robber_role = user_role_value_func(rrow[1]) if user_role_value_func else str(rrow[1] or "civilian")
+    robber_balance = int(rrow[2] or 0)
+    last_rob = rrow[3]
+    target_balance = int(trow[0] or 0)
+    target_last_robbed = trow[1]
+    target_good_cert = int(trow[2] or 0)
+
+    if in_prison:
+        return {"ok": False, "reason": "in_prison"}
+    if robber_role != "criminal":
+        return {"ok": False, "reason": "not_criminal"}
+    if last_rob and (now - last_rob).total_seconds() < rob_cooldown_seconds:
+        remain = rob_cooldown_seconds - int((now - last_rob).total_seconds())
+        return {"ok": False, "reason": "rob_cooldown", "mins": max(1, remain // 60)}
+    if target_balance < min_balance:
+        return {"ok": False, "reason": "target_too_poor"}
+    if robber_balance < min_balance:
+        return {"ok": False, "reason": "robber_too_poor"}
+    if target_good_cert:
+        return {"ok": False, "reason": "target_good_cert"}
+    if target_last_robbed and (now - target_last_robbed).total_seconds() < victim_protect_seconds:
+        remain = victim_protect_seconds - int((now - target_last_robbed).total_seconds())
+        return {"ok": False, "reason": "victim_protected", "mins": max(1, remain // 60)}
+    return None
+
+
 def apply_rob_success_db(
     get_db_connection,
     lock_user_rows,
@@ -108,10 +157,28 @@ def apply_rob_success_db(
     target_id: int,
     now,
     success_rate_pct: int,
+    *,
+    enforce_guards: bool = False,
+    rob_cooldown_seconds: int = 1800,
+    victim_protect_seconds: int = 3600,
+    min_balance: int = 50000,
 ) -> typing.Dict[str, typing.Any]:
     with db_conn(get_db_connection) as conn:
         c = conn.cursor()
         lock_user_rows(c, [robber_id, target_id])
+        if enforce_guards:
+            blocked = _check_rob_preconditions(
+                c,
+                user_role_value_func,
+                robber_id,
+                target_id,
+                now,
+                rob_cooldown_seconds=rob_cooldown_seconds,
+                victim_protect_seconds=victim_protect_seconds,
+                min_balance=min_balance,
+            )
+            if blocked is not None:
+                return blocked
         c.execute("SELECT COALESCE(balance,0) FROM users WHERE user_id=%s FOR UPDATE", (str(target_id),))
         trow = c.fetchone()
         target_balance_snapshot = int((trow[0] if trow else 0) or 0)
@@ -249,20 +316,43 @@ def apply_rob_fail_db(
     target_id: int,
     now,
     log_transaction_in_tx=None,
+    *,
+    user_role_value_func=None,
+    enforce_guards: bool = False,
+    rob_cooldown_seconds: int = 1800,
+    victim_protect_seconds: int = 3600,
+    min_balance: int = 50000,
 ) -> typing.Dict[str, typing.Any]:
     if log_transaction_in_tx is None:
         from bot_modules.tx_ops import log_transaction_in_tx
     with db_cursor(commit=True, connect=get_db_connection) as c:
         lock_user_rows(c, [robber_id, target_id])
+        if enforce_guards:
+            blocked = _check_rob_preconditions(
+                c,
+                user_role_value_func,
+                robber_id,
+                target_id,
+                now,
+                rob_cooldown_seconds=rob_cooldown_seconds,
+                victim_protect_seconds=victim_protect_seconds,
+                min_balance=min_balance,
+            )
+            if blocked is not None:
+                return blocked
         c.execute("SELECT COALESCE(balance,0) FROM users WHERE user_id=%s FOR UPDATE", (str(robber_id),))
         rrow = c.fetchone()
         robber_balance_snapshot = int((rrow[0] if rrow else 0) or 0)
         c.execute("UPDATE users SET last_rob=%s WHERE user_id=%s", (now, str(robber_id)))
-        fail_penalty = int(max(1, min(robber_balance_snapshot * random.uniform(0.15, 0.45), int(rob_fail_penalty_cap))))
+        fail_penalty = (
+            int(max(1, min(robber_balance_snapshot * random.uniform(0.15, 0.45), int(rob_fail_penalty_cap))))
+            if robber_balance_snapshot > 0
+            else 0
+        )
         deducted = False
         if fail_penalty > 0:
             deducted = change_balance(c, robber_id, -fail_penalty, f"搶劫失敗反噬（目標:{target_id}）",
                                       require_funds=True)
             if deducted:
                 change_balance(c, target_id, fail_penalty, f"反制搶劫獲賠（搶匪:{robber_id}）")
-    return {"fail_penalty": fail_penalty, "deducted": deducted}
+    return {"ok": True, "fail_penalty": fail_penalty, "deducted": deducted}

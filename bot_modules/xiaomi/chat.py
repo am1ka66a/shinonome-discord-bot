@@ -477,11 +477,12 @@ def reply_and_notes(response, logger=None, cap: int = REPLY_CAP) -> typing.Tuple
     if getattr(response, "stop_reason", None) == "refusal":
         return REFUSAL_REPLY, []
     text = "".join(block.text for block in response.content if getattr(block, "type", None) == "text").strip()
+    text = to_traditional(text)
     text, notes = take_memory_tags(text)
     text, dropped = strip_meta_paragraphs(text)
     if dropped and logger is not None:
         logger.info("AI 聊天回覆含內心判斷，已刪除 %s 段", dropped)
-    return trim_reply(to_traditional(text), min(cap, REPLY_CAP)), notes
+    return trim_reply(text, min(cap, REPLY_CAP)), notes
 
 
 # A filler opener: the word must be followed by punctuation or space, so "哼著歌" is not one.

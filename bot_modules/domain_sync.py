@@ -165,6 +165,10 @@ def apply_rob_success_db(
         target_id,
         now,
         success_rate_pct,
+        enforce_guards=True,
+        rob_cooldown_seconds=config.ROB_COOLDOWN_SECONDS,
+        victim_protect_seconds=config.ROB_VICTIM_PROTECT_SECONDS,
+        min_balance=50000,
     )
 
 
@@ -181,6 +185,11 @@ def apply_rob_fail_db(
         target_id,
         now,
         log_transaction_in_tx=log_transaction_in_tx,
+        user_role_value_func=_user_role_value,
+        enforce_guards=True,
+        rob_cooldown_seconds=config.ROB_COOLDOWN_SECONDS,
+        victim_protect_seconds=config.ROB_VICTIM_PROTECT_SECONDS,
+        min_balance=50000,
     )
 
 

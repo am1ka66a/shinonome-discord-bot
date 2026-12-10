@@ -282,6 +282,8 @@ class RrInviteView(RrView):
             return await rt.interaction_send(interaction, "這場對決不是邀請你的。", ephemeral=True)
         if self.resolved or m.settled:
             return await rt.interaction_defer_if_needed(interaction, thinking=False)
+        if not rt.is_xiaomi(m.opponent_id):
+            await rt.ensure_user(m.opponent_id)
         next_turn = random.choice(m.participant_ids)
         candidate = m.to_payload()
         candidate.update(invite_resolved=True, turn_uid=next_turn)
