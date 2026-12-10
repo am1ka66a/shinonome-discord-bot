@@ -34,7 +34,8 @@ SENTENCE_ENDS = "。！？!?\n"
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 IMAGE_EXTENSIONS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                     ".gif": "image/gif", ".webp": "image/webp"}
-IMAGE_MAX_BYTES = 5 * 1024 * 1024  # the API's limit for one base64 image
+IMAGE_MAX_BYTES = 5 * 1024 * 1024  # the API's limit for one base64-encoded image
+IMAGE_MAX_RAW_BYTES = (IMAGE_MAX_BYTES // 4) * 3  # max raw bytes whose base64 fits in 5 MiB
 HISTORY_LINE_CAP = 300
 # Haiku 5.5 list prices (USD per million tokens, prompts up to 100K); only used for the estimate.
 DEFAULT_PRICE_IN = 0.10
@@ -320,7 +321,7 @@ def image_attachments(message, limit: int) -> list:
         for att in getattr(source, "attachments", None) or ():
             if len(found) >= limit:
                 return found
-            if image_media_type(att) and (getattr(att, "size", 0) or 0) <= IMAGE_MAX_BYTES:
+            if image_media_type(att) and (getattr(att, "size", 0) or 0) <= IMAGE_MAX_RAW_BYTES:
                 found.append(att)
     return found
 
@@ -477,11 +478,12 @@ def reply_and_notes(response, logger=None, cap: int = REPLY_CAP) -> typing.Tuple
     if getattr(response, "stop_reason", None) == "refusal":
         return REFUSAL_REPLY, []
     text = "".join(block.text for block in response.content if getattr(block, "type", None) == "text").strip()
+    text = to_traditional(text)
     text, notes = take_memory_tags(text)
     text, dropped = strip_meta_paragraphs(text)
     if dropped and logger is not None:
         logger.info("AI 聊天回覆含內心判斷，已刪除 %s 段", dropped)
-    return trim_reply(to_traditional(text), min(cap, REPLY_CAP)), notes
+    return trim_reply(text, min(cap, REPLY_CAP)), notes
 
 
 # A filler opener: the word must be followed by punctuation or space, so "哼著歌" is not one.
@@ -651,6 +653,9 @@ class AIChat:
                 data = await att.read()
             except Exception:
                 self.logger.warning("AI 聊天下載圖片失敗，略過 %s", getattr(att, "filename", "?"))
+                continue
+            if len(data) > IMAGE_MAX_RAW_BYTES:
+                self.logger.warning("AI 聊天圖片過大（%s bytes），略過 %s", len(data), getattr(att, "filename", "?"))
                 continue
             media_type = sniff_image_type(data)
             if media_type is None:

@@ -198,7 +198,14 @@ class GameStore:
             creator = str(data["creator_id"])
             escrow[creator] -= amount
             claimed[uid] = amount
-            c.execute("UPDATE bot_game_sessions SET escrow=%s,payload=%s WHERE session_id=%s", (json.dumps(escrow), json.dumps(data), sid))
+            if count == 1 or sum(escrow.values()) <= 0:
+                settlement = {"credits": {}, "results": {}, "reason": "紅包已領完"}
+                c.execute(
+                    "UPDATE bot_game_sessions SET phase='settled',escrow='{}',payload=%s,settlement=%s WHERE session_id=%s",
+                    (json.dumps(data), json.dumps(settlement), sid),
+                )
+            else:
+                c.execute("UPDATE bot_game_sessions SET escrow=%s,payload=%s WHERE session_id=%s", (json.dumps(escrow), json.dumps(data), sid))
             return amount, data
 
     def recover(self, startup=False):

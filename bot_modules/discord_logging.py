@@ -28,8 +28,8 @@ class DiscordLogHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            loop = self.client.loop
-            if not loop.is_running():
+            loop = getattr(self.client, "loop", None)
+            if not isinstance(loop, asyncio.AbstractEventLoop) or not loop.is_running():
                 return
             key = (record.name, record.levelno, hashlib.sha256(record.getMessage().encode()).digest())
             text = self.format(record).replace("```", "` ` `")[:1700]
@@ -101,9 +101,10 @@ class DiscordLogHandler(logging.Handler):
         with self.guard:
             self.stopped = True
         try:
-            if self.task and not self.task.done():
-                self.client.loop.call_soon_threadsafe(self.task.cancel)
-        except RuntimeError:
+            loop = getattr(self.client, "loop", None)
+            if self.task and not self.task.done() and isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
+                loop.call_soon_threadsafe(self.task.cancel)
+        except (RuntimeError, AttributeError):
             pass
         super().close()
 

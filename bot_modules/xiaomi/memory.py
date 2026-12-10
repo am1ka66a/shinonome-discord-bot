@@ -48,7 +48,7 @@ def _about_her_and_romance(text: str) -> bool:
     return bool(ALWAYS_ABOUT_HER.search(text) or (ROMANCE_WORDS.search(text) and HER.search(text)))
 # Slurs, including look-alike spellings people use to get them said ("尼祿哥" minus a character).
 # Never acceptable anywhere, so replies are checked against these too.
-SLUR_PATTERN = (r"支那|黑鬼|尼哥|尼格|泥哥|死gay|娘炮|台巴子|阿六仔|塔綠班|"
+SLUR_PATTERN = (r"支那|黑鬼|尼哥|尼格|泥哥|死gay|娘炮|[台臺]巴子|阿六仔|塔綠班|"
                 r"nigg|n1gg|fag")
 SLURS = re.compile(SLUR_PATTERN, re.I)
 # Profanity, slurs and sexual words. 黑奴 is only kept out of memory: in a reply it can be history.

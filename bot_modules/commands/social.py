@@ -74,7 +74,7 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if err:
             return await interaction_send(interaction, err, ephemeral=True)
         target = target_user or interaction.user
-        await ensure_user_exists_async(target.id, 50000)
+        await ensure_user_exists_async(target.id, 50000 if target.id == interaction.user.id else 0)
         profile = await fetch_user_profile_async(target.id)
         if not profile:
             return await interaction_send(interaction, "找不到資料。", ephemeral=True)
@@ -102,7 +102,8 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             inline=False,
         )
         if profile["role"] == "criminal":
-            emb.add_field(name="通緝", value="⭐" * min(5, profile["wanted_stars"]), inline=True)
+            stars = int(profile["wanted_stars"] or 0)
+            emb.add_field(name="通緝", value=("⭐" * min(5, stars)) if stars > 0 else "無（0 星）", inline=True)
         if profile["in_prison"]:
             emb.add_field(name="監獄", value="🔒 在押", inline=True)
         if profile["role"] == "civilian" and profile["good_citizen_active"]:
@@ -159,8 +160,8 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if user_a.id == user_b.id:
             return await interaction_send(interaction, "請選擇兩位不同的玩家。", ephemeral=True)
 
-        await ensure_user_exists_async(user_a.id, 50000)
-        await ensure_user_exists_async(user_b.id, 50000)
+        await ensure_user_exists_async(user_a.id, 50000 if user_a.id == interaction.user.id else 0)
+        await ensure_user_exists_async(user_b.id, 50000 if user_b.id == interaction.user.id else 0)
         data = await fetch_compare_async(user_a.id, user_b.id)
         pa, pb = data.get("a"), data.get("b")
         if not pa or not pb:
@@ -209,7 +210,7 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
     async def choose_slash(interaction: discord.Interaction, options: str):
         raw = (options or "").strip()
         if not raw:
-            return await interaction_send(interaction, "請輸入选項。", ephemeral=True)
+            return await interaction_send(interaction, "請輸入選項。", ephemeral=True)
         for sep in ("|", "，", "、", ";", "；"):
             raw = raw.replace(sep, ",")
         parts = [p.strip() for p in raw.split(",") if p.strip()]
@@ -217,5 +218,9 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await interaction_send(interaction, "至少需要 2 個選項。", ephemeral=True)
         if len(parts) > 25:
             parts = parts[:25]
-        picked = random.choice(parts)
-        await interaction_send(interaction, f"🎲 我幫你選了：**{picked}**")
+        picked = random.choice(parts)[:1900]
+        await interaction_send(
+            interaction,
+            f"🎲 我幫你選了：**{picked}**",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )

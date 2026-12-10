@@ -91,7 +91,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             return await interaction_send(interaction, busy_msg(busy), ephemeral=True)
         await rt.interaction_defer_if_needed(interaction)
         await rt.ensure_user(interaction.user.id)
-        await rt.ensure_user(member.id)
+        await rt.ensure_user(member.id, 0)
         match = RrMatch(
             match_id=rr_match_repo.new_match_id(),
             mode="duel",
@@ -201,7 +201,10 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
         if err:
             return await interaction_send(interaction, err, ephemeral=True)
         target = target_user or interaction.user
-        await rt.ensure_user(target.id)
+        if target.id == interaction.user.id:
+            await rt.ensure_user(target.id)
+        else:
+            await rt.ensure_user(target.id, 0)
         await interaction_send(interaction, embed=await _render_personal_stats(target))
 
     @stats_group.command(name="wins", description="俄羅斯輪盤勝場榜 Top 10")

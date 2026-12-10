@@ -141,6 +141,9 @@ def settle_coinflip_sync(
     uid = str(user_id)
     with db_conn(get_db_connection) as conn:
         c = conn.cursor()
+        from bot_modules.maintenance import casino_open
+        if not casino_open(c):
+            return {"ok": False, "reason": "casino_closed"}
         c.execute("SELECT balance FROM users WHERE user_id=%s FOR UPDATE", (uid,))
         row = c.fetchone()
         if not row:

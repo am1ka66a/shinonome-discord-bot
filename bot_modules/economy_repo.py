@@ -96,7 +96,7 @@ def refresh_hourly_bank(get_db_connection, now_tw_naive_func, max_level: int, us
     now = now_tw_naive_func()
     with db_conn(get_db_connection) as conn:
         c = conn.cursor()
-        c.execute("SELECT level, last_hourly_claim, hourly_bank FROM users WHERE user_id=%s", (str(user_id),))
+        c.execute("SELECT level, last_hourly_claim, hourly_bank FROM users WHERE user_id=%s FOR UPDATE", (str(user_id),))
         row = c.fetchone()
         if not row:
             return None

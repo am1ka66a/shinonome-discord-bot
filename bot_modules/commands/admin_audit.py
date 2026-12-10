@@ -116,6 +116,7 @@ class BaselineConfirmView(discord.ui.View):
         self.owner_id, self.host_ids, self.connect, self.logger = owner_id, host_ids, connect, logger
         self.message = None
         self.done = False
+        self.guard = asyncio.Lock()
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id or interaction.user.id not in self.host_ids:
@@ -125,27 +126,32 @@ class BaselineConfirmView(discord.ui.View):
 
     @discord.ui.button(label="確認：以目前差額設為基準", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction, button):
-        if self.done:
-            return
-        self.done = True
-        self.stop()
         await interaction_defer_if_needed(interaction, ephemeral=True, thinking=False)
-        try:
-            result = await asyncio.to_thread(admin_audit_repo.set_reconcile_baseline, interaction.user.id, self.connect)
-        except Exception:
-            self.logger.exception("對帳基準寫入失敗 actor=%s", interaction.user.id)
-            return await interaction_send(interaction, "基準寫入失敗，沒有變更任何資料，請稍後重試。", ephemeral=True)
-        self.logger.warning("對帳基準已更新 actor=%s accounts=%s total=%s",
-                            interaction.user.id, result["accounts"], result["total_offset"])
-        await interaction.edit_original_response(
-            content=f"✅ 已記錄基準：{result['accounts']:,} 個帳戶，總差額 {result['total_offset']:+,}。"
-                    "之後的對帳只會顯示基準之後新出現的差額。", embed=None, view=None)
+        async with self.guard:
+            if self.done:
+                return
+            try:
+                result = await asyncio.to_thread(admin_audit_repo.set_reconcile_baseline, interaction.user.id, self.connect)
+            except Exception:
+                self.logger.exception("對帳基準寫入失敗 actor=%s", interaction.user.id)
+                return await interaction_send(interaction, "基準寫入失敗，沒有變更任何資料，請稍後重試。", ephemeral=True)
+            self.done = True
+            self.stop()
+            self.logger.warning("對帳基準已更新 actor=%s accounts=%s total=%s",
+                                interaction.user.id, result["accounts"], result["total_offset"])
+            await interaction.edit_original_response(
+                content=f"✅ 已記錄基準：{result['accounts']:,} 個帳戶，總差額 {result['total_offset']:+,}。"
+                        "之後的對帳只會顯示基準之後新出現的差額。", embed=None, view=None)
 
     @discord.ui.button(label="取消", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
-        self.done = True
-        self.stop()
-        await interaction.response.edit_message(content="已取消，沒有變更任何資料。", embed=None, view=None)
+        await interaction_defer_if_needed(interaction, ephemeral=True, thinking=False)
+        async with self.guard:
+            if self.done:
+                return
+            self.done = True
+            self.stop()
+            await interaction.edit_original_response(content="已取消，沒有變更任何資料。", embed=None, view=None)
 
     async def on_timeout(self):
         if self.message is not None and not self.done:

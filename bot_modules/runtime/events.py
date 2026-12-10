@@ -88,7 +88,7 @@ def register_events(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, 
             if cleanup_local_caches is None:
                 continue
             try:
-                await asyncio.to_thread(cleanup_local_caches)
+                cleanup_local_caches()
             except Exception as e:
                 logger.exception("快取清理失敗: %s", e)
 

@@ -1,0 +1,561 @@
+"""Regression tests for audited bug fixes (Batch 1: High severity)."""
+import datetime
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import discord
+from discord.ext import commands
+
+from bot_modules import (
+    admin_commands,
+    bot_core,
+    discord_logging,
+    economy_repo,
+    game_repo,
+    lottery_repo,
+    maintenance,
+    rob_repo,
+    rr_repo,
+    state_repo,
+    user_repo,
+)
+from bot_modules.commands import admin_audit, blackjack, casino_light, duel, economy, fun, russian_roulette, social, wanted
+from bot_modules.db import db_cursor
+from bot_modules.runtime import app_lock, reconcile_watch, snapshot_cache
+from bot_modules.tx_ops import lock_user_rows, log_transaction_in_tx
+from bot_modules.xiaomi import chat as ai_chat, daily_state as ai_daily_state, memory as ai_memory, wallet as ai_wallet
+from test_regressions import SqliteConnection, context, interaction, nested_class
+
+
+class Batch1HighSeverityTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+        self.ctx = context()
+
+    async def asyncTearDown(self):
+        await self.bot.close()
+
+    async def test_profile_criminal_zero_stars_has_nonempty_field_and_no_third_party_mint(self):
+        other = SimpleNamespace(
+            id=99,
+            display_name="Other",
+            mention="<@99>",
+            display_avatar=SimpleNamespace(url="https://example.com/a.png"),
+        )
+        self.ctx.update(
+            resolve_slash_target=AsyncMock(return_value=(other, None)),
+            fetch_user_profile_async=AsyncMock(return_value={
+                "balance": 0, "exp": 0, "level": 1, "role": "criminal",
+                "balance_rank": 1, "level_rank": 1, "total_games": 0, "wins": 0,
+                "win_rate": 0.0, "total_profit": 0, "wanted_stars": 0,
+                "in_prison": 0, "good_citizen_active": 0, "bail_debt": 0,
+            }),
+            calc_level_from_exp=lambda exp: (1, 0, 100),
+            build_exp_progress_bar=lambda cur, need: "bar",
+        )
+        social.register_social_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        await self.bot.tree.get_command("profile").callback(inter, member=other)
+        self.ctx["ensure_user_exists_async"].assert_awaited_once_with(99, 0)
+        emb = inter.followup.send.call_args.kwargs["embed"]
+        wanted_fields = [f for f in emb.fields if f.name == "通緝"]
+        self.assertEqual(len(wanted_fields), 1)
+        self.assertTrue(wanted_fields[0].value.strip())
+
+    async def test_compare_and_duel_do_not_mint_50k_for_other_users(self):
+        user_a = SimpleNamespace(id=2, mention="<@2>")
+        user_b = SimpleNamespace(id=99, mention="<@99>", bot=False)
+        self.ctx.update(
+            resolve_slash_target=AsyncMock(side_effect=[(user_a, None), (user_b, None)]),
+            fetch_compare_async=AsyncMock(return_value={
+                "a": {"balance": 50000, "level": 1, "role": "civilian", "win_rate": 0.0},
+                "b": {"balance": 0, "level": 1, "role": "civilian", "win_rate": 0.0},
+            }),
+        )
+        social.register_social_commands(self.bot, self.ctx)
+        await self.bot.tree.get_command("compare").callback(interaction(uid=2))
+        self.assertEqual(
+            [c.args for c in self.ctx["ensure_user_exists_async"].await_args_list],
+            [(2, 50000), (99, 0)],
+        )
+
+        self.ctx["ensure_user_exists_async"].reset_mock()
+        self.ctx["try_deduct_balance_async"] = AsyncMock(return_value=False)
+        duel.register_duel_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        inter.guild = SimpleNamespace(id=1)
+        await self.bot.tree.get_command("duel").callback(inter, user_b, 100)
+        self.assertEqual(
+            [c.args for c in self.ctx["ensure_user_exists_async"].await_args_list],
+            [(2, 50000), (99, 0)],
+        )
+
+    def test_refresh_hourly_bank_locks_user_row(self):
+        conn = Mock()
+        cur = Mock()
+        cur.fetchone.return_value = None
+        conn.cursor.return_value = cur
+        economy_repo.refresh_hourly_bank(lambda: conn, lambda: datetime.datetime(2026, 12, 10, 12), 100, 1)
+        sql = cur.execute.call_args.args[0]
+        self.assertIn("FOR UPDATE", sql)
+
+    def test_rob_enforces_preconditions_under_write_lock(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.create_function("LEAST", -1, min)
+        now = datetime.datetime(2026, 12, 10, 12, 0, 0)
+        conn.db.executescript("""
+            ALTER TABLE users ADD COLUMN in_prison INTEGER DEFAULT 0;
+            ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'criminal';
+            ALTER TABLE users ADD COLUMN last_rob TIMESTAMP;
+            ALTER TABLE users ADD COLUMN last_robbed TIMESTAMP;
+            ALTER TABLE users ADD COLUMN last_five_robs TEXT;
+            ALTER TABLE users ADD COLUMN wanted_stars INTEGER DEFAULT 0;
+            ALTER TABLE users ADD COLUMN wanted_hunted_count INTEGER DEFAULT 0;
+            ALTER TABLE users ADD COLUMN good_citizen_cert_active INTEGER DEFAULT 0;
+            INSERT INTO users (user_id, balance, role, last_robbed) VALUES
+                ('1', 100000, 'criminal', NULL),
+                ('2', 100000, 'civilian', '2026-12-10 11:55:00');
+        """)
+        conn.commit()
+        res = rob_repo.apply_rob_success_db(
+            lambda: conn, lock_user_rows, lambda: now, lambda x: x, log_transaction_in_tx,
+            0.3, 100000, 100000, 50, 5, 1, 2, now, 60,
+            enforce_guards=True, rob_cooldown_seconds=1800, victim_protect_seconds=3600, min_balance=50000,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "victim_protected")
+        self.assertEqual(conn.db.execute("SELECT balance FROM users WHERE user_id='2'").fetchone()[0], 100000)
+
+        # Good citizen cert also blocks fail branch under lock
+        conn.db.execute("UPDATE users SET last_robbed=NULL, good_citizen_cert_active=1 WHERE user_id='2'")
+        conn.commit()
+        fail_res = rob_repo.apply_rob_fail_db(
+            lambda: conn, lock_user_rows, 100000, 1, 2, now, log_transaction_in_tx,
+            user_role_value_func=lambda x: x, enforce_guards=True,
+            rob_cooldown_seconds=1800, victim_protect_seconds=3600, min_balance=50000,
+        )
+        self.assertFalse(fail_res["ok"])
+        self.assertEqual(fail_res["reason"], "target_good_cert")
+
+    async def test_rob_fail_not_deducted_message_is_accurate(self):
+        victim = Mock(spec=discord.Member)
+        victim.id = 3
+        victim.display_name = "Victim"
+        victim.mention = "<@3>"
+        victim.bot = False
+        self.ctx.update(
+            FEATURE_TOGGLES={"rob": True},
+            ROB_COOLDOWN_SECONDS=1800, ROB_VICTIM_PROTECT_SECONDS=3600,
+            ROB_BASE_SUCCESS_RATE=0.5, COP_HUNT_FEE=300000,
+            COP_HUNT_CAPTURE_BASE_PCT=35, COP_HUNT_CAPTURE_PER_STAR_PCT=5,
+            BAIL_COST=100000, WANTED_BUYOUT_COST=300000,
+            GOOD_CITIZEN_CERT_COST=50_000_000, GOOD_CITIZEN_DESTROY_COST=500_000_000,
+            now_tw_naive=lambda: datetime.datetime(2026, 12, 10, 12),
+            resolve_slash_target=AsyncMock(return_value=(victim, None)),
+            load_rob_context_async=AsyncMock(return_value={
+                "in_prison": 0, "robber_role": "criminal", "robber_balance": 100000,
+                "last_rob": None, "robber_level": 1, "target_balance": 100000,
+                "target_level": 1, "target_last_robbed": None, "target_good_cert": 0,
+            }),
+            apply_rob_fail_db_async=AsyncMock(return_value={"ok": True, "fail_penalty": 20000, "deducted": False}),
+        )
+        wanted.register_wanted_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        inter.user.display_name = "Robber"
+        with patch("bot_modules.commands.wanted.random.random", return_value=0.99):
+            await self.bot.tree.get_command("rob").callback(inter, victim)
+        msg = inter.followup.send.call_args.args[0]
+        self.assertIn("餘額不足未扣款", msg)
+
+    async def test_redpacket_claim_settles_session_and_timeout_does_not_overwrite(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.executescript("""
+            CREATE TABLE bot_game_sessions (session_id TEXT PRIMARY KEY, kind TEXT, owner_id TEXT,
+                phase TEXT, escrow TEXT, payload TEXT, settlement TEXT, expires_at INTEGER);
+            CREATE TABLE bot_game_events (session_id TEXT, event_id TEXT, PRIMARY KEY(session_id,event_id));
+            CREATE TABLE bot_settings (setting_key TEXT PRIMARY KEY, value_json TEXT);
+            INSERT INTO users (user_id,balance) VALUES ('1',1000),('2',1000);
+        """)
+        conn.fetchall = lambda: conn.cur.fetchall()
+        with patch.object(state_repo, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            store = state_repo.GameStore()
+            self.assertTrue(store.debit("rp:1", "redpacket", 1, 100, "open", {"creator_id": 1, "count": 1, "claims": {}}))
+            amt, _ = store.claim("rp:1", 2)
+            self.assertEqual(amt, 100)
+            phase = conn.db.execute("SELECT phase FROM bot_game_sessions WHERE session_id='rp:1'").fetchone()[0]
+            self.assertEqual(phase, "settled")
+
+        # View timeout after full claim must not overwrite completion message
+        economy.register_economy_commands(self.bot, self.ctx)
+        view = nested_class(self.bot, "redpacket", "RedPacketView")(1, 100, 1)
+        self.addCleanup(view.stop)
+        view.message = SimpleNamespace(edit=AsyncMock())
+        claim_inter = interaction(uid=2)
+        await view.children[0].callback(claim_inter)
+        self.assertTrue(view.closed)
+        self.assertTrue(view.is_finished())
+        await view.on_timeout()
+        view.message.edit.assert_not_awaited()
+
+        # Timeout with store=None must refund remaining balance to creator
+        self.ctx["credit_balance_with_log_async"].reset_mock()
+        view2 = nested_class(self.bot, "redpacket", "RedPacketView")(1, 250, 2)
+        self.addCleanup(view2.stop)
+        view2.message = SimpleNamespace(edit=AsyncMock())
+        await view2.on_timeout()
+        self.ctx["credit_balance_with_log_async"].assert_awaited_once_with(1, 250, f"紅包 #{view2.packet_id} 逾時退回未領金額")
+
+    def test_reset_blocks_unsettled_lottery_and_marks_startup_granted(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.executescript("""
+            ALTER TABLE users ADD COLUMN rescue_count INTEGER DEFAULT 0;
+            CREATE TABLE bot_settings (setting_key TEXT PRIMARY KEY, value_json TEXT);
+            INSERT INTO bot_settings VALUES ('casino_open', 'false');
+            INSERT INTO users (user_id, balance, startup_granted) VALUES ('1', 1000, 0);
+            CREATE TABLE bot_game_sessions (session_id TEXT PRIMARY KEY, phase TEXT);
+            CREATE TABLE bot_admin_operations (request_id TEXT PRIMARY KEY, actor_id TEXT, action TEXT, result_json TEXT);
+            CREATE TABLE bot_admin_snapshots (request_id TEXT, user_id TEXT, snapshot_json TEXT, PRIMARY KEY(request_id,user_id));
+            INSERT INTO lottery_rounds (week_key, pool_amount, ticket_count) VALUES ('2026-12-10', 50000, 1);
+        """)
+        conn.fetchall = lambda: conn.cur.fetchall()
+        with patch.object(maintenance, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            with self.assertRaises(ValueError):
+                maintenance.reset_balances("op1", 9, 50000, True)
+            conn.db.execute("UPDATE lottery_rounds SET drawn_at='2026-12-10 23:59:59'")
+            conn.commit()
+            maintenance.reset_balances("op1", 9, 50000, True)
+        self.assertEqual(
+            conn.db.execute("SELECT balance, startup_granted FROM users WHERE user_id='1'").fetchone(),
+            (50000, 1),
+        )
+        # Subsequent ensure_user_exists(1, 50000) must NOT double-grant another 50,000
+        with patch.object(user_repo, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            user_repo.ensure_user_exists(1, 50000)
+        self.assertEqual(conn.db.execute("SELECT balance FROM users WHERE user_id='1'").fetchone()[0], 50000)
+
+    def test_admin_revert_blocks_royale_entry_stake(self):
+        self.assertTrue(admin_commands.is_game_stake("俄羅斯輪盤淘汰賽入場"))
+        self.assertIsNotNone(admin_commands.reversal_block_reason(Mock(), -5000, "俄羅斯輪盤淘汰賽入場", force=False))
+
+    async def test_private_admin_commands_defer_ephemeral_and_wanted_buyout_announces_publicly(self):
+        self.ctx.update(ALLOWED_HOST_IDS={2}, get_db_connection=lambda: SqliteConnection())
+        admin_commands.register_admin_commands(self.bot, self.ctx)
+        for cmd_name, kwargs in [
+            ("ban", {}), ("unban", {}), ("admin_user_flags", {}),
+            ("admin_unjail", {}), ("admin_revert_tx", {"tx_id": 1}), ("admin_logs", {}),
+        ]:
+            inter = interaction(uid=999)  # non-host hits fast return right after defer
+            await self.bot.tree.get_command(cmd_name).callback(inter, **kwargs)
+            self.assertTrue(inter.response.defer.call_args.kwargs.get("ephemeral"), f"{cmd_name} must defer ephemerally")
+
+        # /wanted_buyout posts public embed to channel and ephemeral confirmation to caller
+        self.ctx.update(
+            COP_HUNT_FEE=300000, COP_HUNT_CAPTURE_BASE_PCT=35, COP_HUNT_CAPTURE_PER_STAR_PCT=5,
+            BAIL_COST=100000, WANTED_BUYOUT_COST=300000,
+            GOOD_CITIZEN_CERT_COST=50_000_000, GOOD_CITIZEN_DESTROY_COST=500_000_000,
+            ROB_COOLDOWN_SECONDS=1800, ROB_VICTIM_PROTECT_SECONDS=3600, ROB_BASE_SUCCESS_RATE=0.5,
+            now_tw_naive=lambda: datetime.datetime(2026, 12, 10, 12),
+            wanted_buyout_sync_async=AsyncMock(return_value={"ok": True, "new_balance": 700000, "stars_was": 3}),
+        )
+        wanted.register_wanted_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        inter.user.mention = "<@2>"
+        inter.guild = SimpleNamespace(id=1)
+        inter.channel = SimpleNamespace(send=AsyncMock())
+        await self.bot.tree.get_command("wanted_buyout").callback(inter)
+        inter.channel.send.assert_awaited_once()
+        self.assertIn("頻道公告", inter.channel.send.call_args.kwargs["embed"].title)
+        self.assertTrue(inter.followup.send.call_args.kwargs.get("ephemeral"))
+
+    def test_xiaomi_slur_and_simplified_tags_caught_after_s2tw(self):
+        converted = ai_chat.to_traditional("台巴子")
+        self.assertTrue(ai_memory.SLURS.search(converted))
+        self.assertEqual(ai_memory.user_note_problem(converted), "inappropriate")
+
+        resp = SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text="系统资料显示这不是主人。\n\n好啊，记住啦。\n【记住】在玩原神")],
+        )
+        text, notes = ai_chat.reply_and_notes(resp)
+        self.assertEqual(notes, ["在玩原神"])
+        self.assertNotIn("【記住】", text)
+        self.assertNotIn("在玩原神", text)
+        self.assertNotIn("系統資料", text)
+        self.assertIn("好啊", text)
+
+
+class Batch2MediumSeverityTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+        self.ctx = context()
+
+    async def asyncTearDown(self):
+        await self.bot.close()
+
+    async def test_blackjack_failed_settlement_keeps_retry_button_enabled_and_guards_actions(self):
+        self.ctx.update(
+            FEATURE_TOGGLES={"bj": True},
+            update_game_result_async=AsyncMock(side_effect=RuntimeError("db down")),
+            get_user_stats_async=AsyncMock(return_value=(1000, 0, 0, 0)),
+        )
+        blackjack.register_blackjack_commands(self.bot, self.ctx)
+        import inspect
+        setup_cls = nested_class(self.bot, "bj", "SetupView")
+        GameCls = inspect.getclosurevars(setup_cls.start.__wrapped__).nonlocals["BlackjackGame"]
+        user = SimpleNamespace(id=2, display_name="P", mention="<@2>", display_avatar=SimpleNamespace(url="https://x/a.png"))
+        gv = GameCls(user, 100, 0, 0, upfront_cost=100, session_id="bj:1")
+        self.addCleanup(gv.stop)
+        for c in gv.children:
+            c.disabled = True
+        gv._edit = AsyncMock()
+        await gv.end("贏了", 100, True, False)
+        self.assertFalse(gv._game_over)
+        self.assertFalse(gv.stand.disabled)
+
+        # Invalid split / double_down on 3-card hand must be rejected before debiting
+        gv.hands = [[{"rank": "5", "suit": "♠"}, {"rank": "6", "suit": "♥"}, {"rank": "2", "suit": "♦"}]]
+        gv.current_hand = 0
+        inter = interaction(uid=2)
+        await gv.split.callback(inter)
+        self.ctx["try_deduct_balance_async"].assert_not_awaited()
+        self.assertIn("無法分牌", inter.followup.send.call_args.args[0])
+
+        inter2 = interaction(uid=2)
+        await gv.double_down.callback(inter2)
+        self.ctx["try_deduct_balance_async"].assert_not_awaited()
+        self.assertIn("無法雙倍", inter2.followup.send.call_args.args[0])
+
+    async def test_rr_xiaomi_falls_back_to_pull_trigger_when_raise_skip_fails(self):
+        from bot_modules.commands.russian_roulette import xiaomi_player
+        rt = SimpleNamespace(
+            bot=SimpleNamespace(user=SimpleNamespace(id=99)),
+            is_xiaomi=lambda uid: uid == 99,
+            xiaomi=lambda: SimpleNamespace(top_up=AsyncMock(return_value=True), say=AsyncMock()),
+        )
+        match = SimpleNamespace(
+            rt=rt, settled=False, turn_uid=99, remaining_chambers=2,
+            remaining_bullets=lambda: 1, can_raise_skip=lambda uid: True,
+            bet_base=100, channel_id=10, raised_ids=set(), view=None,
+        )
+        view = SimpleNamespace(match=match)
+        match.view = view
+        pressed = []
+
+        async def fake_press(v, name):
+            pressed.append(name)  # raise_skip does NOT add 99 to raised_ids -> simulates failed funding
+
+        with patch.object(xiaomi_player.asyncio, "sleep", new=AsyncMock()), \
+             patch.object(xiaomi_player, "press", new=fake_press):
+            await xiaomi_player.take_turn(view)
+        self.assertEqual(pressed, ["raise_skip", "pull_trigger"])
+
+    def test_rr_win_rate_rank_exact_without_self_outranking(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        # 2/3 rounds up in MySQL DECIMAL(5) to 0.66667 > Python float 0.6666666...
+        conn.db.execute("INSERT INTO russian_roulette_stats (user_id, games, wins, profit) VALUES ('1', 3, 2, 500)")
+        conn.db.execute("INSERT INTO russian_roulette_stats (user_id, games, wins, profit) VALUES ('2', 3, 1, -200)")
+        conn.commit()
+        with patch.object(rr_repo, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            stats = rr_repo.fetch_rr_stats_sync(1)
+        self.assertEqual(stats["rate_rank"], 1)
+
+    async def test_duel_pending_retry_defers_without_thinking(self):
+        import inspect
+        duel.register_duel_commands(self.bot, self.ctx)
+        invite_cls = nested_class(self.bot, "duel", "EDuelInviteView")
+        nonlocals = inspect.getclosurevars(invite_cls.accept.__wrapped__).nonlocals
+        MatchCls = nonlocals["EDuelMatch"]
+        PlayCls = nonlocals["EDuelPlayView"]
+        p1 = SimpleNamespace(id=2, mention="<@2>", display_name="P1")
+        p2 = SimpleNamespace(id=3, mention="<@3>", display_name="P2")
+        m = MatchCls(p1, p2, 100, "duel:1")
+        m.pending_outcome = ("p1",)
+        m.finish_pending = AsyncMock()
+        view = PlayCls(m)
+        self.addCleanup(view.stop)
+        inter = interaction(uid=2)
+        await view.pick.callback(inter)
+        self.assertFalse(inter.response.defer.call_args.kwargs.get("thinking"))
+        m.finish_pending.assert_awaited_once()
+
+    async def test_kill_handles_braces_and_choose_blocks_mentions(self):
+        target = Mock(spec=discord.Member)
+        target.id = 3
+        target.mention = "<@3>"
+        self.ctx.update(
+            MINECRAFT_DEATH_MESSAGES=["{target} 死了"],
+            MINECRAFT_ITEMS=["木劍"],
+            resolve_slash_target=AsyncMock(return_value=(target, None)),
+        )
+        fun.register_fun_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        inter.user.mention = "<@2>"
+        await self.bot.tree.get_command("kill").callback(inter, target=target, death="{target} 被 {unknown} @everyone 擊敗")
+        sent = inter.followup.send.call_args
+        self.assertIn("{unknown}", sent.args[0])
+        self.assertFalse(sent.kwargs["allowed_mentions"].everyone)
+
+        social.register_social_commands(self.bot, self.ctx)
+        inter2 = interaction(uid=2)
+        await self.bot.tree.get_command("choose").callback(inter2, "@everyone " + "A" * 2500 + ", @here " + "B" * 2500)
+        call = inter2.response.send_message.call_args
+        self.assertLessEqual(len(call.args[0]), 2000)
+        self.assertFalse(call.kwargs["allowed_mentions"].everyone)
+
+    def test_share_stats_queries_permanent_casino_logs(self):
+        cur = Mock()
+        cur.fetchone.side_effect = [(1000,), (200,)]
+        cur.fetchall.return_value = [("分潤", 1000)]
+        conn = Mock()
+        conn.cursor.return_value = cur
+        with patch.object(user_repo, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            total, recent, rows = user_repo.fetch_casino_share_stats_rows(30)
+        self.assertEqual((total, recent), (1000, 200))
+        for call in cur.execute.call_args_list:
+            self.assertIn("FROM casino_logs", call.args[0])
+
+    def test_coinflip_and_lottery_respect_db_casino_open_barrier(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.executescript("""
+            CREATE TABLE bot_settings (setting_key TEXT PRIMARY KEY, value_json TEXT);
+            INSERT INTO bot_settings VALUES ('casino_open', 'false');
+            INSERT INTO users (user_id, balance) VALUES ('1', 100000);
+        """)
+        conn.commit()
+        cf = game_repo.settle_coinflip_sync(
+            lambda: conn, lambda *a: None, lambda *a: None, False, 0.0, "", 1, 500, "正面", 100, 1000000
+        )
+        self.assertFalse(cf["ok"])
+        self.assertEqual(cf["reason"], "casino_closed")
+
+        import contextlib
+        @contextlib.contextmanager
+        def _conn_cm():
+            yield conn
+        with patch.object(lottery_repo, "db_conn", _conn_cm), \
+             patch.object(lottery_repo, "finalize_due_rounds_sync", return_value=[]):
+            lot = lottery_repo.buy_lottery_tickets_sync(1, 1, 1000, 50)
+        self.assertFalse(lot["ok"])
+        self.assertEqual(lot["reason"], "casino_closed")
+
+    async def test_baseline_confirm_allows_retry_on_error_and_cancel_respects_done(self):
+        view = admin_audit.BaselineConfirmView(2, {2}, Mock(), Mock())
+        self.addCleanup(view.stop)
+        inter = interaction(uid=2)
+        with patch.object(admin_audit.asyncio, "to_thread", new=AsyncMock(side_effect=RuntimeError("db down"))):
+            await view.confirm.callback(inter)
+        self.assertFalse(view.done)
+        self.assertFalse(view.is_finished())
+
+        # Now confirm succeeds; subsequent cancel must NOT edit message to "cancelled"
+        inter_ok = interaction(uid=2)
+        with patch.object(admin_audit.asyncio, "to_thread", new=AsyncMock(return_value={"accounts": 3, "total_offset": 0})):
+            await view.confirm.callback(inter_ok)
+        self.assertTrue(view.done)
+        inter_cancel = interaction(uid=2)
+        await view.cancel.callback(inter_cancel)
+        inter_cancel.edit_original_response.assert_not_awaited()
+
+    async def test_runtime_logging_reconcile_and_cache_generation(self):
+        # DiscordLogHandler handles MISSING loop after Client.close()
+        client = SimpleNamespace(loop=discord.utils.MISSING)
+        handler = discord_logging.DiscordLogHandler(client, channel_id=1)
+        handler.task = SimpleNamespace(done=lambda: False, cancel=Mock())
+        import logging
+        rec = logging.LogRecord("t", logging.WARNING, "", 1, "hello", (), None)
+        handler.emit(rec)  # must not raise
+        handler.close()    # must not raise
+
+        # reconcile_watch retries when dm_admins returns 0
+        from bot_modules.admin_audit_repo import ReconcileReport
+        drift = ReconcileReport(10, 9, [("5", 100, 150, 0, -50)], -50, 0, 0, None, 0)
+        notify = AsyncMock(side_effect=[0, 1, 1])
+        rounds = [drift, drift, drift]
+
+        class _Bot:
+            def __init__(self, n): self.n = n
+            def is_closed(self):
+                self.n -= 1
+                return self.n < 0
+
+        with patch.object(reconcile_watch.asyncio, "sleep", new=AsyncMock()):
+            await reconcile_watch.run_reconcile_watch(
+                _Bot(3), logger=logging.getLogger("test"), connect=None, admin_ids=[1],
+                interval_seconds=1, first_delay_seconds=0,
+                report_func=lambda connect=None: rounds.pop(0), notify=notify,
+            )
+        # 1st returned 0 (retry), 2nd returned 1 (recorded), 3rd suppressed -> 2 calls
+        self.assertEqual(notify.await_count, 2)
+
+        # snapshot_cache invalidation during in-flight fetch must not store stale value
+        import asyncio
+        gate = asyncio.Event()
+        calls = 0
+
+        async def slow_db(fn, *args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await gate.wait()
+                return [("stale",)]
+            return [("fresh",)]
+
+        snapshot_cache.register_snapshot_cache(self.bot, {
+            "logger": Mock(),
+            "db_to_thread": slow_db,
+            "fetch_balance_leaderboard_snapshot": lambda: [],
+            "fetch_level_leaderboard_snapshot": lambda: [],
+            "fetch_casino_stats_rows": lambda: (0, 0, 0),
+            "fetch_wanted_list_rows_sync": lambda: [],
+            "fetch_good_citizen_rows_sync": lambda: [],
+            "fetch_wanted_status_row_sync": lambda uid: None,
+        })
+        t = asyncio.create_task(snapshot_cache.get_wanted_list_rows_cached())
+        await asyncio.sleep(0)
+        snapshot_cache.invalidate_wanted_caches()
+        gate.set()
+        self.assertEqual(await t, [("stale",)])
+        # Next call must NOT get cached "stale"; it must refetch "fresh"
+        self.assertEqual(await snapshot_cache.get_wanted_list_rows_cached(), [("fresh",)])
+
+    async def test_xiaomi_image_base64_limit_daily_state_corrupt_json_and_wallet_midnight(self):
+        # 4 MiB raw image expands to >5.3 MiB base64 -> must be skipped
+        att_4mb = SimpleNamespace(content_type="image/png", filename="big.png", size=4 * 1024 * 1024)
+        att_ok = SimpleNamespace(content_type="image/png", filename="ok.png", size=1024)
+        msg = SimpleNamespace(attachments=[att_4mb, att_ok], reference=None)
+        self.assertEqual(ai_chat.image_attachments(msg, 4), [att_ok])
+
+        # Corrupt JSON in bot_settings must be recovered via UPDATE instead of IntegrityError
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.execute("CREATE TABLE bot_settings (setting_key TEXT PRIMARY KEY, value_json TEXT)")
+        conn.db.execute("INSERT INTO bot_settings VALUES ('xiaomi_ai_daily', 'not-valid-json')")
+        conn.commit()
+        with patch.object(ai_daily_state, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            ai_daily_state.save_ai_used_sync("2026-12-10", 5)
+            self.assertEqual(ai_daily_state.load_ai_used_sync("2026-12-10"), 5)
+
+        # Wallet restore_daily updates redpacket_day across midnight
+        w = ai_wallet.XiaomiWallet(self.bot, owner_id=1, logger=Mock())
+        w.redpacket_day = "2026-12-09"
+        w.redpacket_won = {111}
+        w.daily_store = SimpleNamespace(load_redpacket_winners_sync=lambda day: {222})
+        with patch.object(ai_wallet, "_tw_day", return_value="2026-12-10"):
+            await w.restore_daily()
+        self.assertEqual(w.redpacket_day, "2026-12-10")
+        self.assertEqual(w.redpacket_won, {222})
+
+
+if __name__ == "__main__":
+    unittest.main()

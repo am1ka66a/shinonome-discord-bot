@@ -108,8 +108,10 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     self.claim_results.append((interaction.user.id, amount))
 
                 if self.left_count <= 0 or self.left_amount <= 0:
+                    self.closed = True
                     for child in self.children:
                         child.disabled = True
+                    self.stop()
                     try:
                         await interaction.message.edit(
                             content=self.summary_text() + "\n✅ 紅包已被搶完！\n" + self.winners_text(),
@@ -127,8 +129,15 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
 
         async def on_timeout(self):
             async with self._claim_lock:
+                if self.closed or self.left_count <= 0 or self.left_amount <= 0:
+                    self.closed = True
+                    return
                 if store is not None and self.session_id:
                     await store.finish(self.session_id, {}, reason="紅包逾時退回未領金額", refund=True)
+                elif self.left_amount > 0:
+                    await credit_balance_with_log_async(
+                        self.creator_id, self.left_amount, f"紅包 #{self.packet_id} 逾時退回未領金額"
+                    )
                 self.closed = True
             for child in self.children:
                 child.disabled = True
@@ -407,7 +416,7 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         await interaction_send(interaction, embed=embed)
 
     @bot.tree.command(name="redpacket", description="發送紅包！")
-    @app_commands.describe(total_amount="紅包總金額", count="份數", seconds="有效秒數(最少10秒)")
+    @app_commands.describe(total_amount="紅包總金額", count="份數", seconds="有效秒數(10~600秒)")
     async def redpacket(interaction: discord.Interaction, total_amount: int, count: int, seconds: int = 60):
         if not FEATURE_TOGGLES.get("redpacket", True):
             return await interaction_send(interaction, "⛔ `/redpacket` 目前暫時關閉中。", ephemeral=True)
@@ -418,7 +427,7 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if count < 1 or count > 100:
             return await interaction_send(interaction, "份數需介於 1 到 100。", ephemeral=True)
         session_id = f"redpacket:{interaction.id}"
-        timeout_seconds = max(RED_PACKET_MIN_SECONDS, seconds)
+        timeout_seconds = max(RED_PACKET_MIN_SECONDS, min(600, seconds))
         if store is not None:
             paid = await store.call("debit", session_id, "redpacket", interaction.user.id, total_amount, "open",
                                     {"creator_id": interaction.user.id, "count": count, "claims": {}}, timeout_seconds,

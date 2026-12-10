@@ -169,15 +169,19 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     f"旁注總和 ({p+s}) 不能超過主注的 {int(side_bet_ratio*100)}% ({max_side})",
                     ephemeral=True,
                 )
-            await ensure_user_exists_async(self.view.user.id, 50000)
-            stats = await get_user_stats_async(self.view.user.id)
-            if stats[0] < (b + p + s):
-                return await interaction.response.send_message(f"餘額不足！你目前有 {stats[0]} 東雲幣", ephemeral=True)
-            self.view.base_bet = b
-            self.view.max_side = max_side
-            self.view.p_bet = p
-            self.view.s_bet = s
-            await interaction.response.edit_message(embed=await self.view._build_embed_async(), view=self.view)
+            await interaction_defer_if_needed(interaction, thinking=False)
+            async with self.view._callback_lock:
+                if self.view.is_finished():
+                    return await interaction_send(interaction, "這個下注畫面已經使用過了。", ephemeral=True)
+                await ensure_user_exists_async(self.view.user.id, 50000)
+                stats = await get_user_stats_async(self.view.user.id)
+                if stats[0] < (b + p + s):
+                    return await interaction_send(interaction, f"餘額不足！你目前有 {stats[0]} 東雲幣", ephemeral=True)
+                self.view.base_bet = b
+                self.view.max_side = max_side
+                self.view.p_bet = p
+                self.view.s_bet = s
+                await interaction.edit_original_response(embed=await self.view._build_embed_async(), view=self.view)
 
     class SetupView(discord.ui.View):
         def __init__(self, user, base_bet, p_bet=0, s_bet=0):
@@ -391,6 +395,13 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     await update_game_result_async(self.user.id, settlement_credit, total_p, win, is_push)
             except Exception:
                 logger.exception("21點結算待恢復 session=%s", self.session_id)
+                for c in self.children:
+                    c.disabled = c is not self.stand
+                await self._edit(
+                    message=message_obj,
+                    interaction=interaction,
+                    extra_msg="⚠️ 結算暫時失敗，已保留結果；請稍後再按按鈕重試。",
+                )
                 if interaction:
                     await interaction_send(interaction, "結算暫時失敗，已保留結果；請稍後再按按鈕重試。", ephemeral=True)
                 return
@@ -500,6 +511,8 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
+                if getattr(self, "_game_over", False):
+                    return
                 it = await self._ack(inter)
                 self.p_hand.append(self.deck.pop())
                 self.update_buttons()
@@ -529,6 +542,8 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
+                if getattr(self, "_game_over", False):
+                    return
                 it = await self._ack(inter)
                 await self.advance_hand(interaction=it, message_obj=self.message)
 
@@ -537,7 +552,11 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
+                if getattr(self, "_game_over", False):
+                    return
                 it = await self._ack(inter)
+                if len(self.p_hand) > 2 or len(self.hands) > 1:
+                    return await interaction_send(inter, "目前無法投降。", ephemeral=True)
                 self.hand_results[self.current_hand] = ("這樣就投降了嗎，雜魚～", -(self.hand_bets[self.current_hand] // 2), False)
                 await self.advance_hand(interaction=it, message_obj=self.message)
 
@@ -546,7 +565,11 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
+                if getattr(self, "_game_over", False):
+                    return
                 it = await self._ack(inter)
+                if len(self.p_hand) != 2:
+                    return await interaction_send(inter, "目前無法雙倍加注。", ephemeral=True)
                 extra_cost = self.hand_bets[self.current_hand]
                 if not await debit_game(inter, self.user.id, extra_cost, "21點雙倍加注", self.session_id):
                     return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
@@ -562,7 +585,17 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if inter.user.id != self.user.id:
                 return
             async with self._action_lock:
+                if getattr(self, "_game_over", False):
+                    return
                 it = await self._ack(inter)
+                values = {"2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "J": 10, "Q": 10, "K": 10, "A": 11}
+                can_split = (
+                    len(self.hands) == 1
+                    and len(self.p_hand) == 2
+                    and values[self.p_hand[0]["rank"]] == values[self.p_hand[1]["rank"]]
+                )
+                if not can_split:
+                    return await interaction_send(inter, "目前無法分牌。", ephemeral=True)
                 if not await debit_game(inter, self.user.id, self.bet, "21點分牌加注", self.session_id):
                     return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
                 self.total_deducted += self.bet
@@ -674,7 +707,12 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 logger.error("21點 NewGameView.double_again：_send_game 未回傳訊息，略過自動 BJ 結算 user=%s", inter.user.id)
 
         @discord.ui.button(label="修改下注", style=discord.ButtonStyle.secondary)
+        @serialized_action
         async def modify_bet(self, inter, btn):
+            if inter.user.id != self.user.id:
+                return
+            if self.is_finished():
+                return await interaction_send(inter, "這個重賽畫面已經使用過了。", ephemeral=True)
             self.stop()
             # Turn this message into the bet screen in place (through the interaction,
             # so it works where the bot cannot see the channel).
