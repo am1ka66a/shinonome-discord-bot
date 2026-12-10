@@ -32,7 +32,7 @@ def stake_session_id(reason: str) -> typing.Optional[str]:
 
 def is_game_stake(reason: str) -> bool:
     head = str(reason or "").split("｜", 1)[0]
-    return head in GAME_STAKE_REASONS or head.endswith(" 注金")
+    return head in GAME_STAKE_REASONS or head.endswith(" 注金") or head.startswith("日彩池購票（")
 
 
 def reversal_block_reason(c, amount: int, reason: str, force: bool) -> typing.Optional[str]:
@@ -132,7 +132,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
     def grant_mass_rewards_sync(coins: int, exp: int, note_text: str) -> typing.Dict[str, int]:
         """批次發放：幣逐人走 change_balance（餘額與兩份流水同交易）；EXP 走 executemany 批次更新並同步 level。"""
         with db_cursor(commit=True, connect=get_db_connection) as c:
-            c.execute("SELECT user_id, COALESCE(exp,0), COALESCE(level,1) FROM users")
+            c.execute("SELECT user_id, COALESCE(exp,0), COALESCE(level,1) FROM users ORDER BY user_id FOR UPDATE")
             rows = c.fetchall()
             target_rows = [(str(r[0]), int(r[1] or 0), int(r[2] or 1)) for r in rows if r and r[0] is not None]
             target_count = len(target_rows)
@@ -180,7 +180,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         member: typing.Optional[discord.Member] = None,
         user_id: typing.Optional[str] = None,
     ):
-        await interaction_defer_if_needed(interaction)
+        await interaction_defer_if_needed(interaction, ephemeral=True)
         if not is_slash_host(interaction):
             return await interaction_send(interaction, "❌ 你沒有權限使用此指令！", ephemeral=True)
         if level < 1 or level > max_level:
@@ -648,7 +648,11 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
         stars_before = 0
         def db_work(blocked=blocked, debt_before=debt_before, stars_before=stars_before):
             with db_cursor(commit=True, connect=get_db_connection) as c:
-                c.execute("SELECT COALESCE(in_prison,0), COALESCE(bail_debt,0), COALESCE(wanted_stars,0) FROM users WHERE user_id=%s", (str(target_user.id),))
+                c.execute(
+                    "SELECT COALESCE(in_prison,0), COALESCE(bail_debt,0), COALESCE(wanted_stars,0) "
+                    "FROM users WHERE user_id=%s FOR UPDATE",
+                    (str(target_user.id),),
+                )
                 row = c.fetchone()
                 if not row:
                     blocked = "找不到玩家資料。"
@@ -658,7 +662,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
                         blocked = "該玩家目前不在監獄。"
                     elif clear_debt and clear_wanted:
                         c.execute(
-                            "UPDATE users SET in_prison=0, prison_start=NULL, bail_debt=0, wanted_stars=0, wanted_hunted_count=0 WHERE user_id=%s",
+                            "UPDATE users SET in_prison=0, prison_start=NULL, bail_debt=0, wanted_stars=0, wanted_hunted_count=0, last_five_robs=NULL WHERE user_id=%s",
                             (str(target_user.id),),
                         )
                     elif clear_debt:
@@ -668,12 +672,17 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
                         )
                     elif clear_wanted:
                         c.execute(
-                            "UPDATE users SET in_prison=0, prison_start=NULL, wanted_stars=0, wanted_hunted_count=0 WHERE user_id=%s",
+                            "UPDATE users SET in_prison=0, prison_start=NULL, wanted_stars=0, wanted_hunted_count=0, last_five_robs=NULL WHERE user_id=%s",
                             (str(target_user.id),),
                         )
                     else:
                         c.execute(
                             "UPDATE users SET in_prison=0, prison_start=NULL WHERE user_id=%s",
+                            (str(target_user.id),),
+                        )
+                    if blocked is None:
+                        c.execute(
+                            "UPDATE prison_records SET released_at=NOW() WHERE criminal_id=%s AND released_at IS NULL",
                             (str(target_user.id),),
                         )
             return (blocked, debt_before, stars_before,)
@@ -723,13 +732,15 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
                 reverse = -amt
                 if int(user[0] or 0) + reverse < 0:
                     return None, "沖正需要扣款，但目標餘額不足，已中止。"
-                change_balance(c, uid, reverse, f"管理員沖正 tx#{_id}（原: {rs}）"[:255])
+                note_clean = (note or "").strip()[:100]
+                rev_reason = f"管理員沖正 tx#{_id}（原: {rs}）" + (f"｜備註: {note_clean}" if note_clean else "")
+                change_balance(c, uid, reverse, rev_reason[:255])
                 return (_id, uid, amt, reverse), None
         result, error = await asyncio.to_thread(db_work)
         if error:
             return await interaction_send(interaction, error, ephemeral=True)
         _id, uid, amt, reverse = result
-        note_text = (note or "").strip()
+        note_text = (note or "").strip()[:100]
         await interaction_send(interaction,
             f"✅ 已沖正 tx#{_id}\n對象：<@{int(uid)}>\n原金額：`{amt:+,}` → 沖正：`{reverse:+,}`"
             + (f"\n備註：{note_text}" if note_text else ""),

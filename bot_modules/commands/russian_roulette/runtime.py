@@ -17,6 +17,8 @@ class RouletteRuntime:
 
     def __init__(self, bot, ctx: typing.Dict[str, typing.Any]):
         self.bot = bot
+        self.feature_toggles = ctx.get("FEATURE_TOGGLES") or {}
+        self.get_is_event_active = ctx.get("get_is_event_active") or (lambda: True)
         self.chambers = ctx["RUSSIAN_ROULETTE_CHAMBERS"]
         self.min_bet = ctx["COINFLIP_MIN_BET"]
         self.max_bet = ctx["COINFLIP_MAX_BET"]
@@ -36,6 +38,9 @@ class RouletteRuntime:
 
     async def ensure_user(self, uid: int, initial_balance: int = STARTING_BALANCE) -> None:
         await self.ensure_user_exists_async(uid, initial_balance)
+
+    def is_open(self) -> bool:
+        return bool(self.feature_toggles.get("russian_roulette", True)) and bool(self.get_is_event_active())
 
     def xiaomi(self):
         return getattr(self.bot, "xiaomi", None)

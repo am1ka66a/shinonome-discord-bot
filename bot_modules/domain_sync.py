@@ -209,24 +209,27 @@ def choose_role_sync(user_id: int, role: str, now: datetime.datetime) -> typing.
     with db_cursor(commit=True) as c:
         c.execute(
             """SELECT COALESCE(role,'civilian'), COALESCE(wanted_stars,0), last_role_change,
-                      COALESCE(good_citizen_cert_active,0)
+                      COALESCE(good_citizen_cert_active,0), COALESCE(in_prison,0)
                FROM users WHERE user_id=%s FOR UPDATE""",
             (str(user_id),),
         )
         row = c.fetchone()
-        old_role = (row[0] or "civilian") if row else "civilian"
+        old_role = _user_role_value(row[0] if row else "civilian")
         wanted_now = int(row[1] or 0) if row else 0
         last_role_change = row[2] if row else None
         cert_active = int(row[3] or 0) if row else 0
-        if role != old_role and cert_active:
+        in_prison = int(row[4] or 0) if row else 0
+        if in_prison:
+            return {"ok": False, "reason": "in_prison"}
+        if role == old_role:
+            return {"ok": False, "reason": "already_civilian" if old_role == "civilian" else "already_same_role", "old_role": old_role}
+        if cert_active:
             return {"ok": False, "reason": "cert_active"}
-        if role != old_role and last_role_change is not None:
+        if last_role_change is not None:
             elapsed = (now - last_role_change).total_seconds()
             if elapsed < ROLE_CHANGE_COOLDOWN_SECONDS:
                 next_dt = last_role_change + datetime.timedelta(seconds=ROLE_CHANGE_COOLDOWN_SECONDS)
                 return {"ok": False, "reason": "cooldown", "next_dt": next_dt}
-        if role == "civilian" and old_role == "civilian":
-            return {"ok": False, "reason": "already_civilian"}
         if old_role == "criminal" and wanted_now > 0 and role in ("cop", "civilian"):
             return {"ok": False, "reason": "wanted_block", "wanted_now": wanted_now}
         if role in ("cop", "civilian"):
@@ -246,14 +249,16 @@ def toggle_good_citizen_sync(user_id: int, now: datetime.datetime) -> typing.Dic
         c.execute(
             """SELECT COALESCE(role,'civilian'), COALESCE(balance,0),
                       COALESCE(good_citizen_cert_active,0), last_good_citizen_cert_action,
-                      good_citizen_cert_broken_until
+                      good_citizen_cert_broken_until, COALESCE(in_prison,0)
                FROM users WHERE user_id=%s FOR UPDATE""",
             (uid,),
         )
         row = c.fetchone()
         if not row:
             return {"ok": False, "reason": "not_found"}
-        role_raw, bal_raw, cert_active_raw, last_action, broken_until = row
+        role_raw, bal_raw, cert_active_raw, last_action, broken_until, in_prison_raw = row
+        if int(in_prison_raw or 0):
+            return {"ok": False, "reason": "in_prison"}
         role_now = _user_role_value(role_raw)
         bal = int(bal_raw or 0)
         cert_active = int(cert_active_raw or 0)

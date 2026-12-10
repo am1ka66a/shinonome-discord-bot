@@ -122,7 +122,7 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
                 value=f"{message.channel.mention}\n[前往原訊息]({message.jump_url})",
                 inline=False,
             )
-        emb.description = text[:4096] if text else "（無文字內容）"
+        emb.description = text[:3000] if text else "（無文字內容）"
         att_urls = [a.url for a in message.attachments[:10]]
         if att_urls:
             emb.add_field(name="附件連結", value="\n".join(att_urls)[:1024], inline=False)
@@ -133,7 +133,7 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
         sent = await ch.send(
             content=f"<@{notify_id}>",
             embed=emb,
-            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=notify_id)]),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=notify_id)]),
         )
         if is_dm:
             _relay_forward_meta[sent.id] = (author.id, True, 0, 0, 0)
@@ -188,7 +188,7 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
         prefix = f"<@{target_user_id}> " if ref_msg is None and text else ""
         parts: typing.List[str] = split_discord_message_chunks(prefix + text) if text else [""]
 
-        am = discord.AllowedMentions(users=[discord.Object(id=target_user_id)])
+        am = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=target_user_id)])
         first_chunk = True
         for idx, part in enumerate(parts):
             use_ref = ref_msg if (first_chunk and ref_msg is not None) else None

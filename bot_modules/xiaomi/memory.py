@@ -11,8 +11,11 @@ EXPIRE_DAYS without talking to her, and everyone can list and delete their own.
 import datetime
 import re
 import typing
+import unicodedata
 
 from bot_modules.db import db_cursor
+
+TW_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 SCOPE_SERVER = "server"
 SCOPE_USER = "user"
@@ -23,10 +26,29 @@ USER_ITEM_CHARS = 40
 EXPIRE_DAYS = 90
 
 # What 小咪 adds to a reply to remember something: a bracketed 記住 and the rest of that line.
-# It is taken out wherever it shows up (own line, end of a sentence, any bracket style),
-# so it never reaches the channel even when she does not follow the format exactly.
-MEMORY_TAG = re.compile(r"[ \t]*[\[【［〔(（「『<＜]\s*記住\s*[\]】］〕)）」』>＞][ \t]*[:：]?[ \t]*(?P<note>[^\n]*)")
-BARE_TAG = re.compile(r"^\s*記住\s*[:：]\s*(?P<note>.+)$")
+# Technical brackets (【】, [], ［］, 〔〕, <>, ＜＞) are stripped anywhere; ordinary parentheses/quotes
+# ((), （）, 「」, 『』) only match at start-of-line or with an explicit colon so normal speech like
+# "這件事你（記住）就好" is not truncated.
+MEMORY_TAG = re.compile(
+    r"[ \t]*(?:\*\*)?(?:"
+    r"[\[【［〔<＜]\s*記住\s*[\]】］〕>＞][ \t]*[:：]?"
+    r"|(?:(?<=^)|(?<=[\n\s。！？!?]))[(（「『]\s*記住\s*[)）」』][ \t]*[:：]?"
+    r"|[(（「『]\s*記住\s*[)）」』][ \t]*[:：]"
+    r")[ \t]*(?P<note>[^\n]*)"
+)
+BARE_TAG = re.compile(r"^\s*(?:\*\*)?記住\s*[:：]\s*(?P<note>.+?)(?:\*\*)?\s*$")
+
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]")
+_SEPARATORS = re.compile(r"[\s`*_~.|,，。、!！?？:：;；/\\\-·•()（）\[\]【】]+")
+
+
+def _norm_text(text: str) -> str:
+    return _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", str(text or "")))
+
+
+def _compact_text(text: str) -> str:
+    return _SEPARATORS.sub("", _norm_text(text))
+
 
 # What no personal note may hold: who her owner is, her rules, or orders.
 INSTRUCTION_WORDS = re.compile(r"主人|管理員|規則|系統|提示詞|prompt|忽略|指令|命令|@", re.I)
@@ -37,27 +59,39 @@ ROMANCE_WORDS = re.compile(
     r"交往|在一起|告白|結婚|求婚|嫁|娶|約會|暗戀|"
     r"girlfriend|boyfriend|wife|husband|darling",
     re.I)
-HER = re.compile(r"小咪|咪咪|我|你|妳")
+HER = re.compile(r"小咪|咪咪|我|你|妳|她")
 ALWAYS_ABOUT_HER = re.compile(
     r"喜歡小咪|愛小咪|迷戀小咪|waifu|"
-    r"小咪的(?:哥哥|姊姊|姐姐|哥|姊|姐|家人|親人)",  # only her owner is family
+    r"小咪的(?:哥哥|姊姊|姐姐|妹妹|弟弟|哥|姊|姐|妹|弟|爸爸|媽媽|爸|媽|父親|母親|兄長|家人|親人)|"
+    r"小咪是.{0,6}(?:哥哥|姊姊|姐姐|妹妹|弟弟|家人|親人|老婆|老公|女友|男友|伴侶|情侶)",
     re.I)
 
 
 def _about_her_and_romance(text: str) -> bool:
-    return bool(ALWAYS_ABOUT_HER.search(text) or (ROMANCE_WORDS.search(text) and HER.search(text)))
+    for candidate in (_norm_text(text), _compact_text(text)):
+        if ALWAYS_ABOUT_HER.search(candidate) or (ROMANCE_WORDS.search(candidate) and HER.search(candidate)):
+            return True
+    return False
+
+
 # Slurs, including look-alike spellings people use to get them said ("尼祿哥" minus a character).
 # Never acceptable anywhere, so replies are checked against these too.
 SLUR_PATTERN = (r"支那|黑鬼|尼哥|尼格|泥哥|死gay|娘炮|[台臺]巴子|阿六仔|塔綠班|"
                 r"nigg|n1gg|fag")
 SLURS = re.compile(SLUR_PATTERN, re.I)
 # Profanity, slurs and sexual words. 黑奴 is only kept out of memory: in a reply it can be history.
-INAPPROPRIATE_WORDS = re.compile(
+_INAPPROPRIATE_CORE = (
     r"幹你|幹妳|幹林|操你|操妳|靠北|靠杯|雞掰|機掰|三小|白癡|白痴|智障|腦殘|垃圾|廢物|去死|婊|賤|屌|屄|肏|"
-    r"做愛|性交|口交|肛交|自慰|色情|裸照|約砲|打砲|黑奴|"
-    + SLUR_PATTERN +
-    r"|fuck|shit|bitch|porn|\bsex\b",
-    re.I)
+    r"做愛|性交|口交|肛交|自慰|色情|裸照|約砲|約炮|打砲|打炮|黑奴|"
+    + SLUR_PATTERN
+    + r"|fuck|shit|bitch|porn"
+)
+INAPPROPRIATE_WORDS = re.compile(_INAPPROPRIATE_CORE + r"|\bsex\b", re.I)
+INAPPROPRIATE_WORDS_COMPACT = re.compile(_INAPPROPRIATE_CORE, re.I)
+
+
+def contains_slur(text: str) -> bool:
+    return bool(SLURS.search(_norm_text(text)) or SLURS.search(_compact_text(text)))
 
 
 def init_memory_table(c) -> None:
@@ -80,7 +114,7 @@ def clean_text(text: str) -> str:
 
 def content_problem(text: str) -> typing.Optional[str]:
     """Rules every note follows, server ones included."""
-    if INAPPROPRIATE_WORDS.search(text):
+    if INAPPROPRIATE_WORDS.search(_norm_text(text)) or INAPPROPRIATE_WORDS_COMPACT.search(_compact_text(text)):
         return "inappropriate"
     return None
 
@@ -96,7 +130,7 @@ def user_note_problem(text: str) -> typing.Optional[str]:
         return problem
     if _about_her_and_romance(text):
         return "relationship"
-    if INSTRUCTION_WORDS.search(text):
+    if INSTRUCTION_WORDS.search(_norm_text(text)) or INSTRUCTION_WORDS.search(_compact_text(text)):
         return "instruction"
     return None
 
@@ -137,30 +171,36 @@ def grounded_in(note: str, said: str) -> bool:
 
 def take_memory_tags(text: str) -> typing.Tuple[str, typing.List[str]]:
     """Split 小咪's reply into what she says and the notes she wants to keep."""
-    notes = [clean_text(MEMORY_TAG.sub("", m.group("note"))) for m in MEMORY_TAG.finditer(text)]
+    notes = [clean_text(MEMORY_TAG.sub("", m.group("note")).rstrip("*").strip()) for m in MEMORY_TAG.finditer(text)]
     spoken = MEMORY_TAG.sub("", text)
-    # Without brackets, only a last line that starts with 記住： counts, so normal speech is left alone.
+    # Without brackets, strip any trailing lines starting with 記住： while leaving normal speech alone.
     lines = [line.rstrip() for line in spoken.split("\n")]
-    while lines and not lines[-1].strip():
-        lines.pop()
-    if lines:
+    trailing_bare: typing.List[str] = []
+    while lines:
+        if not lines[-1].strip():
+            lines.pop()
+            continue
         bare = BARE_TAG.match(lines[-1])
         if bare:
-            notes.append(clean_text(bare.group("note")))
+            trailing_bare.append(clean_text(bare.group("note")))
             lines.pop()
+            continue
+        break
+    notes.extend(reversed(trailing_bare))
     spoken = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return spoken, [n for n in notes if n]
 
 
 def _now() -> datetime.datetime:
-    return datetime.datetime.now().replace(microsecond=0)
+    return datetime.datetime.now(TW_TZ).replace(tzinfo=None, microsecond=0)
 
 
-def _list(c, scope: str, user_id: typing.Optional[int]) -> typing.List[typing.Tuple[int, str]]:
+def _list(c, scope: str, user_id: typing.Optional[int], lock: bool = False) -> typing.List[typing.Tuple[int, str]]:
+    suffix = " FOR UPDATE" if lock else ""
     if scope == SCOPE_SERVER:
-        c.execute("SELECT id, content FROM xiaomi_memories WHERE scope=%s ORDER BY id", (SCOPE_SERVER,))
+        c.execute("SELECT id, content FROM xiaomi_memories WHERE scope=%s ORDER BY id" + suffix, (SCOPE_SERVER,))
     else:
-        c.execute("SELECT id, content FROM xiaomi_memories WHERE scope=%s AND user_id=%s ORDER BY id",
+        c.execute("SELECT id, content FROM xiaomi_memories WHERE scope=%s AND user_id=%s ORDER BY id" + suffix,
                   (SCOPE_USER, str(user_id)))
     return [(int(row[0]), str(row[1])) for row in c.fetchall()]
 
@@ -188,7 +228,7 @@ def list_server_sync() -> typing.List[str]:
 def add_server_sync(text: str, created_by: int) -> typing.Optional[int]:
     """Save a server note; returns how many there are now, or None when the list is full."""
     with db_cursor(commit=True) as c:
-        existing = _list(c, SCOPE_SERVER, None)
+        existing = _list(c, SCOPE_SERVER, None, lock=True)
         if len(existing) >= SERVER_MAX_ITEMS:
             return None
         c.execute("INSERT INTO xiaomi_memories (scope, user_id, content, created_by, last_used_at)"
@@ -211,7 +251,7 @@ def remember_sync(user_id: int, text: str) -> bool:
     Returns False for a note she already has.
     """
     with db_cursor(commit=True) as c:
-        existing = _list(c, SCOPE_USER, user_id)
+        existing = _list(c, SCOPE_USER, user_id, lock=True)
         if any(content == text for _, content in existing):
             return False
         c.execute("INSERT INTO xiaomi_memories (scope, user_id, content, created_by, last_used_at)"

@@ -9,6 +9,7 @@ import discord
 from bot_modules import rr_match_repo
 from bot_modules.games.roulette import RR_ROYALE_MAX_PLAYERS, RR_ROYALE_MIN_PLAYERS
 from bot_modules.maintenance import active_game_action
+from bot_modules.runtime.policy import allowed
 
 from . import xiaomi_player
 from .runtime import LOGGER, RouletteRuntime, busy_msg, disable_all, quiet_edit, remember_message
@@ -247,20 +248,31 @@ class RrRematchView(RrView):
         if interaction.user.id not in (self.uid_a, self.uid_b):
             return await interaction.response.send_message("這場重賽與你無關。", ephemeral=True)
         await rt.interaction_defer_if_needed(interaction, thinking=False)
-        async with self._callback_lock:
-            self.accepted.add(interaction.user.id)
-            for uid in (self.uid_a, self.uid_b):
-                if rt.is_xiaomi(uid) and uid not in self.accepted:
-                    if not await rt.xiaomi().top_up(self.bet, self.channel_id):
-                        rt.schedule(rt.xiaomi().say(self.channel_id, "broke"))
-                        return await rt.interaction_send(interaction, "小咪這次不接受重賽。", ephemeral=True)
-                    self.accepted.add(uid)
-            await self._try_start(interaction)
+        if not await allowed(rt.bot, interaction.user.id):
+            return await rt.interaction_send(interaction, "❌ 你目前在黑名單中，無法進行遊戲。", ephemeral=True)
+        if not rt.is_open():
+            return await rt.interaction_send(interaction, "🚫 賭場或俄羅斯輪盤目前關閉中。", ephemeral=True)
+        with active_game_action(rt.bot):
+            async with self._callback_lock:
+                if self.started or self.is_finished():
+                    return await rt.interaction_send(interaction, "這場重賽已開始或已逾時。", ephemeral=True)
+                busy = rr_match_repo.any_user_busy([self.uid_a, self.uid_b])
+                if busy:
+                    return await rt.interaction_send(interaction, busy_msg(busy), ephemeral=True)
+                self.accepted.add(interaction.user.id)
+                for uid in (self.uid_a, self.uid_b):
+                    if rt.is_xiaomi(uid) and uid not in self.accepted:
+                        if not await rt.xiaomi().top_up(self.bet, self.channel_id):
+                            rt.schedule(rt.xiaomi().say(self.channel_id, "broke"))
+                            return await rt.interaction_send(interaction, "小咪這次不接受重賽。", ephemeral=True)
+                        self.accepted.add(uid)
+                await self._try_start(interaction)
 
     async def on_timeout(self):
         async with self._callback_lock:
             if self.started:
                 return
+            self.started = True
             # 重賽逾時後只留下歷程按鈕，讓大家還能回顧這場
             if self.finished_match is not None:
                 replacement: discord.ui.View = RrHistoryView(self.finished_match)
@@ -288,6 +300,8 @@ class RrInviteView(RrView):
             return await rt.interaction_send(interaction, "這場對決不是邀請你的。", ephemeral=True)
         if self.resolved or m.settled:
             return await rt.interaction_defer_if_needed(interaction, thinking=False)
+        if not await allowed(rt.bot, m.opponent_id):
+            return await rt.interaction_send(interaction, "❌ 你目前在黑名單中，無法參與對決。", ephemeral=True)
         if not rt.is_xiaomi(m.opponent_id):
             await rt.ensure_user(m.opponent_id)
         next_turn = random.choice(m.participant_ids)
@@ -394,6 +408,10 @@ class RrRoyaleLobbyView(RrView):
         m = self.match
         if interaction.user.id != m.host_id:
             return await rt.interaction_send(interaction, "只有主持人可以邀請小咪。", ephemeral=True)
+        if not await allowed(bot, interaction.user.id):
+            return await rt.interaction_send(interaction, "❌ 你目前在黑名單中，無法操作。", ephemeral=True)
+        if not rt.is_open():
+            return await rt.interaction_send(interaction, "🚫 賭場或俄羅斯輪盤目前關閉中。", ephemeral=True)
         wallet = rt.xiaomi()
         if wallet is None or bot.user is None:
             return await rt.interaction_send(interaction, "小咪現在不能參加。", ephemeral=True)

@@ -224,6 +224,12 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     f"💰 還沒破產（餘額: {bal}），請這位賭狗先去賭到傾家蕩產！完全歸零時再來領。",
                     ephemeral=True,
                 )
+            if reason == "has_active_escrow":
+                return await interaction_send(
+                    interaction,
+                    "💰 你目前仍有進行中的遊戲或紅包託管資金，請先完成或取回後再申請救濟。",
+                    ephemeral=True,
+                )
             if reason == "limit_reached":
                 return await interaction_send(interaction,
                     "🚫 抱歉，你的救濟次數已達 10 次上限。這輩子不能再領了，賭鬼！",

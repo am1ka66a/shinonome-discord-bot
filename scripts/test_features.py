@@ -268,7 +268,7 @@ class FeatureTests(unittest.TestCase):
         self.assertIn("45 / 100", embed.description)
         self.assertEqual(len(embed.fields), 0)
 
-    def test_policy_blocks_financial_command_but_allows_stats(self):
+    def test_policy_blocks_all_commands_for_blacklisted_users(self):
         self.bot.tree.interaction_check = AsyncMock(return_value=True)
         previous = self.bot.tree.interaction_check
         policy.install_policy(self.bot, [], Mock())
@@ -281,8 +281,8 @@ class FeatureTests(unittest.TestCase):
             self.assertFalse(self.run_now(self.bot.tree.interaction_check(inter)))
             previous.assert_not_awaited()
             inter.command.qualified_name = "russian_roulette stats me"
-            self.assertTrue(self.run_now(self.bot.tree.interaction_check(inter)))
-            previous.assert_awaited_once()
+            self.assertFalse(self.run_now(self.bot.tree.interaction_check(inter)))
+            previous.assert_not_awaited()
 
 if __name__ == "__main__":
     unittest.main()
