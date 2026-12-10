@@ -151,6 +151,12 @@ def create_shinonome_bot(
             try:
                 await super().start(token, reconnect=reconnect)
             finally:
+                current = asyncio.current_task()
+                task = getattr(self, "lease_task", None)
+                if task and not task.done() and task is not current:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
                 lease = getattr(self, "instance_lease", None)
                 if lease is not None and not getattr(self, "_lease_closed", False):
                     self._lease_closed = True

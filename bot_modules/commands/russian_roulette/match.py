@@ -51,7 +51,10 @@ class RrMatch(RouletteState):
         for uid in charges:
             if not await allowed(rt.bot, uid):
                 return False
-            await rt.ensure_user(uid)
+            if rt.is_xiaomi(uid):
+                await rt.ensure_user(uid, 0)
+            else:
+                await rt.ensure_user(uid)
         try:
             async with rt.recovery_lock:
                 funded = await asyncio.to_thread(

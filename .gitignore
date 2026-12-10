@@ -1,5 +1,7 @@
 # Environments
 .env
+.env.*
+!.env.example
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -12,6 +14,8 @@ env/
 ENV/
 .venv/
 .local-state/
+.local-runtime/
+.claude/
 
 # IDE files
 .vscode/

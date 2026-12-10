@@ -67,9 +67,15 @@ async def recover_one(rt: RouletteRuntime, record: typing.Dict[str, typing.Any])
         await message.edit(embed=match.build_embed(), view=view)
     except discord.HTTPException as exc:
         if exc.status >= 500 or exc.status == 429:
+            match.view = None
+            view.stop()
             raise
+        match.view = None
+        view.stop()
         await match.refund_participants(refund_reason, refund_targets)
     except Exception:
+        match.view = None
+        view.stop()
         await match.refund_participants(refund_reason, refund_targets)
 
 

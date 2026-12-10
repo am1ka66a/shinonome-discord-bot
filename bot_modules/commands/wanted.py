@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import random
 import typing
 
@@ -86,6 +87,7 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
     get_db_connection = ctx["get_db_connection"]
     lock_user_rows = ctx["lock_user_rows"]
     log_transaction_in_tx = ctx["log_transaction_in_tx"]
+    logger = ctx.get("logger") or logging.getLogger("shinonome_bot")
 
     @bot.tree.command(name="rob", description="搶劫其他玩家（僅搶匪；高風險高報酬）")
     @app_commands.describe(member="要搶劫的對象（選人）", user_id="或填使用者 ID／貼提及")

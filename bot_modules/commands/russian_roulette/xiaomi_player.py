@@ -73,7 +73,7 @@ async def answer_invite(view) -> None:
     await asyncio.sleep(random.uniform(1.5, 3))
     m = view.match
     wallet = m.rt.xiaomi()
-    if view.resolved or m.settled:
+    if view.resolved or m.settled or m.view is not view:
         return
     if await wallet.top_up(m.bet_base, m.channel_id):
         await press(view, "accept")

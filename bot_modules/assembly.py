@@ -213,6 +213,7 @@ def register_all_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             "get_db_connection": ctx["get_db_connection"],
             "lock_user_rows": ctx["lock_user_rows"],
             "log_transaction_in_tx": ctx["log_transaction_in_tx"],
+            "logger": ctx["logger"],
         },
     )
 

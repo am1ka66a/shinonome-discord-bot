@@ -53,7 +53,11 @@ def reset_balances(request_id, actor_id, target_balance, reset_stats=False):
         c.execute("SELECT match_id FROM russian_roulette_active_matches LIMIT 1 FOR UPDATE")
         if c.fetchone():
             raise ValueError("仍有輪盤遊戲，請先完成該場遊戲。")
-        c.execute("SELECT week_key FROM lottery_rounds WHERE drawn_at IS NULL AND pool_amount > 0 LIMIT 1 FOR UPDATE")
+        c.execute(
+            "SELECT week_key FROM lottery_rounds WHERE drawn_at IS NULL AND pool_amount > 0 "
+            "AND week_key NOT LIKE %s LIMIT 1 FOR UPDATE",
+            ("%W%",),
+        )
         if c.fetchone():
             raise ValueError("仍有未開獎的彩池注金，請等待開獎完成後再重置。")
         c.execute("SELECT user_id, COALESCE(balance,0), rescue_count, total_games, wins, total_profit FROM users ORDER BY user_id FOR UPDATE")
