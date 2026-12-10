@@ -397,13 +397,17 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 logger.exception("21點結算待恢復 session=%s", self.session_id)
                 for c in self.children:
                     c.disabled = c is not self.stand
-                await self._edit(
-                    message=message_obj,
-                    interaction=interaction,
-                    extra_msg="⚠️ 結算暫時失敗，已保留結果；請稍後再按按鈕重試。",
-                )
+                # Edit Discord directly without DB checkpoint/stats queries so the retry
+                # button actually becomes clickable even while MySQL is down or settling.
+                try:
+                    if interaction is not None:
+                        await _bounded(interaction.edit_original_response(view=self))
+                    elif message_obj is not None:
+                        await _bounded(message_obj.edit(view=self))
+                except Exception:
+                    logger.warning("21點結算失敗重啟重試按鈕時更新畫面失敗 session=%s", self.session_id, exc_info=True)
                 if interaction:
-                    await interaction_send(interaction, "結算暫時失敗，已保留結果；請稍後再按按鈕重試。", ephemeral=True)
+                    await interaction_send(interaction, "結算暫時失敗，已保留結果；請稍後再按「停牌」按鈕重試。", ephemeral=True)
                 return
             self._game_over = True
             self.stop()

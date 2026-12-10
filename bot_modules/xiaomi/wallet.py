@@ -8,7 +8,6 @@
 """
 import asyncio
 import contextlib
-import contextvars
 import datetime
 import random
 import re
@@ -52,9 +51,6 @@ def loss_level(loss: int, step: int = APOLOGY_STEP) -> int:
     return max(0, int(loss)) // step
 
 
-_WALLET_LOCK_HELD: contextvars.ContextVar[bool] = contextvars.ContextVar("_xiaomi_wallet_lock_held", default=False)
-
-
 class XiaomiWallet:
     def __init__(self, bot, *, owner_id: int, logger):
         self.bot = bot
@@ -71,6 +67,7 @@ class XiaomiWallet:
         self.random = random.random
         self.clock = time.monotonic
         self._wallet_lock = asyncio.Lock()
+        self._lock_owner_task: typing.Optional[asyncio.Task] = None
 
     @property
     def bot_id(self) -> typing.Optional[int]:
@@ -82,15 +79,16 @@ class XiaomiWallet:
 
     @contextlib.asynccontextmanager
     async def _acquire_wallet_lock(self):
-        if _WALLET_LOCK_HELD.get():
+        current = asyncio.current_task()
+        if current is not None and self._lock_owner_task is current:
             yield
             return
         async with self._wallet_lock:
-            token = _WALLET_LOCK_HELD.set(True)
+            self._lock_owner_task = current
             try:
                 yield
             finally:
-                _WALLET_LOCK_HELD.reset(token)
+                self._lock_owner_task = None
 
     async def top_up(self, need: int, channel_id: typing.Optional[int] = None) -> bool:
         """Make sure 小咪 holds ``need``, taking only the shortfall from the owner; False if he can't cover it."""

@@ -154,7 +154,11 @@ class BaselineConfirmView(discord.ui.View):
             await interaction.edit_original_response(content="已取消，沒有變更任何資料。", embed=None, view=None)
 
     async def on_timeout(self):
-        if self.message is not None and not self.done:
+        async with self.guard:
+            if self.done:
+                return
+            self.done = True
+        if self.message is not None:
             try:
                 await self.message.edit(content="確認逾時，沒有變更任何資料。", embed=None, view=None)
             except discord.HTTPException:

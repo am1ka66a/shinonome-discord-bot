@@ -557,5 +557,96 @@ class Batch2MediumSeverityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(w.redpacket_won, {222})
 
 
+class Phase1HotfixTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+        self.ctx = context()
+
+    async def asyncTearDown(self):
+        await self.bot.close()
+
+    async def test_wanted_buyout_channel_send_failure_falls_back_without_nameerror(self):
+        self.ctx.update(
+            COP_HUNT_FEE=300000, COP_HUNT_CAPTURE_BASE_PCT=35, COP_HUNT_CAPTURE_PER_STAR_PCT=5,
+            BAIL_COST=100000, WANTED_BUYOUT_COST=300000,
+            GOOD_CITIZEN_CERT_COST=50_000_000, GOOD_CITIZEN_DESTROY_COST=500_000_000,
+            ROB_COOLDOWN_SECONDS=1800, ROB_VICTIM_PROTECT_SECONDS=3600, ROB_BASE_SUCCESS_RATE=0.5,
+            now_tw_naive=lambda: datetime.datetime(2026, 12, 10, 12),
+            wanted_buyout_sync_async=AsyncMock(return_value={"ok": True, "new_balance": 700000, "stars_was": 2}),
+        )
+        wanted.register_wanted_commands(self.bot, self.ctx)
+        inter = interaction(uid=2)
+        inter.user.mention = "<@2>"
+        inter.guild = SimpleNamespace(id=1)
+        inter.channel = SimpleNamespace(send=AsyncMock(side_effect=RuntimeError("forbidden")))
+        await self.bot.tree.get_command("wanted_buyout").callback(inter)
+        self.assertIsNotNone(inter.followup.send.call_args.kwargs.get("embed"))
+
+    async def test_blackjack_end_failure_edits_view_without_db_checkpoint(self):
+        import inspect
+        self.bot.game_store = SimpleNamespace(
+            finish=AsyncMock(side_effect=RuntimeError("db down")),
+            call=AsyncMock(side_effect=AssertionError("must not call checkpoint on settlement failure")),
+        )
+        self.ctx.update(
+            FEATURE_TOGGLES={"bj": True},
+            get_user_stats_async=AsyncMock(side_effect=AssertionError("must not query DB stats")),
+        )
+        blackjack.register_blackjack_commands(self.bot, self.ctx)
+        setup_cls = nested_class(self.bot, "bj", "SetupView")
+        GameCls = inspect.getclosurevars(setup_cls.start.__wrapped__).nonlocals["BlackjackGame"]
+        user = SimpleNamespace(id=2, display_name="P", mention="<@2>", display_avatar=SimpleNamespace(url="https://x/a.png"))
+        gv = GameCls(user, 100, 0, 0, upfront_cost=100, session_id="bj:fail")
+        self.addCleanup(gv.stop)
+        for c in gv.children:
+            c.disabled = True
+        msg = SimpleNamespace(edit=AsyncMock())
+        await gv.end("贏了", 100, True, False, message_obj=msg)
+        msg.edit.assert_awaited_once_with(view=gv)
+        self.assertFalse(gv.stand.disabled)
+
+    def test_reset_balances_ignores_legacy_weekly_lottery_rounds(self):
+        conn = SqliteConnection()
+        self.addCleanup(conn.db.close)
+        conn.db.executescript("""
+            ALTER TABLE users ADD COLUMN rescue_count INTEGER DEFAULT 0;
+            CREATE TABLE bot_settings (setting_key TEXT PRIMARY KEY, value_json TEXT);
+            INSERT INTO bot_settings VALUES ('casino_open', 'false');
+            INSERT INTO users (user_id, balance, startup_granted) VALUES ('1', 1000, 0);
+            CREATE TABLE bot_game_sessions (session_id TEXT PRIMARY KEY, phase TEXT);
+            CREATE TABLE bot_admin_operations (request_id TEXT PRIMARY KEY, actor_id TEXT, action TEXT, result_json TEXT);
+            CREATE TABLE bot_admin_snapshots (request_id TEXT, user_id TEXT, snapshot_json TEXT, PRIMARY KEY(request_id,user_id));
+            INSERT INTO lottery_rounds (week_key, pool_amount, ticket_count) VALUES ('2025-W42', 50000, 1);
+        """)
+        conn.fetchall = lambda: conn.cur.fetchall()
+        with patch.object(maintenance, "db_cursor", lambda **kw: db_cursor(connect=lambda: conn, **kw)):
+            res = maintenance.reset_balances("op-legacy", 9, 0, False)
+        self.assertEqual(res["accounts"], 1)
+
+    async def test_rr_fund_does_not_mint_startup_for_xiaomi(self):
+        self.ctx.update(ensure_user_exists_async=AsyncMock())
+        self.bot.xiaomi = SimpleNamespace(is_xiaomi=lambda uid: int(uid) == 99)
+        russian_roulette.register_russian_roulette_commands(self.bot, self.ctx)
+        rt = self.bot.russian_roulette
+        m = rt.Match(
+            match_id="rr:x", mode="duel", guild_id=1, channel_id=1, bet_base=100,
+            participant_ids=[2, 99], stakes={2: 100}, challenger_id=2, opponent_id=99,
+        )
+        with patch("bot_modules.rr_match_repo.fund_match_sync", return_value=True):
+            self.assertTrue(await m.fund({99: 100}, 1, "test", "playing"))
+        self.ctx["ensure_user_exists_async"].assert_awaited_once_with(99, 0)
+
+    async def test_baseline_on_timeout_sets_done_blocking_late_confirm(self):
+        view = admin_audit.BaselineConfirmView(2, {2}, Mock(), Mock())
+        self.addCleanup(view.stop)
+        view.message = SimpleNamespace(edit=AsyncMock())
+        await view.on_timeout()
+        self.assertTrue(view.done)
+        inter = interaction(uid=2)
+        with patch.object(admin_audit.asyncio, "to_thread", new=AsyncMock()) as worker:
+            await view.confirm.callback(inter)
+        worker.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

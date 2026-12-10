@@ -6,6 +6,10 @@ __pycache__/
 venv/
 env/
 ENV/
+.local-state/
+.local-runtime/
+.claude/
+*.whl
 .git/
 .idea/
 .vscode/
