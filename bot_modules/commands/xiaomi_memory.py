@@ -75,7 +75,8 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
     async def server_add(interaction: discord.Interaction, text: str):
         if not await _hosts_only(interaction):
             return
-        note = memory.clean_text(text)
+        from bot_modules.xiaomi.chat import to_traditional
+        note = to_traditional(memory.clean_text(text))
         problem = memory.server_note_problem(note)
         if problem in ("empty", "too_long"):
             return await interaction_send(interaction, f"請輸入 1～{memory.SERVER_ITEM_CHARS} 個字。", ephemeral=True)

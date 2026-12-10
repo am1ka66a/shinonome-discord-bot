@@ -197,7 +197,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             counter_note = success_result.get("counter_note", "")
             return await interaction_send(
                 interaction,
-                f"{robber_name}搶了{victim_name}`{steal_amount:,}`東雲幣!!（本次成功率約 {success_rate_pct}%）{wanted_info}{counter_note}"
+                f"{robber_name}搶了{victim_name}`{steal_amount:,}`東雲幣!!（本次成功率約 {success_rate_pct}%）{wanted_info}{counter_note}",
+                allowed_mentions=discord.AllowedMentions.none(),
             )
 
         fail_result = await apply_rob_fail_db_async(interaction.user.id, member.id, now)
@@ -208,11 +209,13 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if deducted:
             return await interaction_send(
                 interaction,
-                f"{robber_name}失手了! 反而被{victim_name}搶了`{fail_penalty:,}`東雲幣!（本次成功率約 {success_rate_pct}%）"
+                f"{robber_name}失手了! 反而被{victim_name}搶了`{fail_penalty:,}`東雲幣!（本次成功率約 {success_rate_pct}%）",
+                allowed_mentions=discord.AllowedMentions.none(),
             )
         return await interaction_send(
             interaction,
-            f"{robber_name}失手了! 原本會被{victim_name}反搶`{fail_penalty:,}`東雲幣，但因餘額不足未扣款。（本次成功率約 {success_rate_pct}%）"
+            f"{robber_name}失手了! 原本會被{victim_name}反搶`{fail_penalty:,}`東雲幣，但因餘額不足未扣款。（本次成功率約 {success_rate_pct}%）",
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
@@ -236,6 +239,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         role_result = await choose_role_sync_async(interaction.user.id, role, now)
         if not role_result.get("ok"):
             reason = role_result.get("reason")
+            if reason == "in_prison":
+                return await interaction_send(interaction, "🔒 你目前在監獄中，請先用 `/bail` 假釋出獄後再轉職。", ephemeral=True)
             if reason == "cert_active":
                 return await interaction_send(interaction,
                     "❌ 你目前已啟用良民證，無法切換身分。請先使用 `/good_citizen` 解除後再轉職。",
@@ -249,6 +254,9 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 )
             if reason == "already_civilian":
                 return await interaction_send(interaction, "ℹ️ 你目前已是**平民**。", ephemeral=True)
+            if reason == "already_same_role":
+                cur_label = "🚔 警察" if role == "cop" else ("🔪 搶匪" if role == "criminal" else "👤 平民")
+                return await interaction_send(interaction, f"ℹ️ 你目前已是 **{cur_label}**，無需重複切換。", ephemeral=True)
             if reason == "wanted_block":
                 wanted_now = int(role_result.get("wanted_now") or 0)
                 return await interaction_send(interaction,
@@ -345,13 +353,15 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     lock_user_rows(c, [cop_id, criminal_id])
 
                     c.execute(
-                        "SELECT COALESCE(role,'civilian'), COALESCE(level,1), COALESCE(balance,0) "
+                        "SELECT COALESCE(role,'civilian'), COALESCE(level,1), COALESCE(balance,0), COALESCE(in_prison,0) "
                         "FROM users WHERE user_id=%s FOR UPDATE",
                         (cop_id,),
                     )
                     cop_row = c.fetchone()
                     if not cop_row or cop_row[0] != "cop":
                         raise _AbortWithMessage("❌ 只有**警察**可以追捕。請先用 `/role_choose` 選擇警察。")
+                    if len(cop_row) > 3 and int(cop_row[3] or 0):
+                        raise _AbortWithMessage("🔒 你目前在監獄中，無法執行追捕。")
                     cop_level = int(cop_row[1] or 1)
                     cop_balance = int(cop_row[2] or 0)
 
@@ -611,7 +621,7 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             color=0x57F287,
         )
         emb.add_field(name="目前餘額", value=f"`{new_bal:,}` 東雲幣", inline=False)
-        _am = discord.AllowedMentions(users=[discord.Object(id=interaction.user.id)])
+        _am = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=interaction.user.id)])
         announced = False
         if interaction.channel is not None and hasattr(interaction.channel, "send"):
             try:
@@ -634,6 +644,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             reason = result.get("reason")
             if reason == "not_found":
                 return await interaction_send(interaction, "找不到帳號資料。", ephemeral=True)
+            if reason == "in_prison":
+                return await interaction_send(interaction, "🔒 你目前在監獄中，無法操作良民證。", ephemeral=True)
             if reason == "not_civilian":
                 return await interaction_send(interaction,
                     "❌ 良民證僅限 **平民** 使用；請先用 `/role_choose` 切換為平民。",
@@ -759,7 +771,11 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             value=f"目標於 <t:{ts}:F>（<t:{ts}:R>）前無法再啟用良民證",
             inline=False,
         )
-        _am = discord.AllowedMentions(users=[discord.Object(id=interaction.user.id), discord.Object(id=target_user.id)])
+        _am = discord.AllowedMentions(
+            everyone=False,
+            roles=False,
+            users=[discord.Object(id=interaction.user.id), discord.Object(id=target_user.id)],
+        )
         await interaction_send(interaction, embed=emb, ephemeral=False, allowed_mentions=_am)
 
 

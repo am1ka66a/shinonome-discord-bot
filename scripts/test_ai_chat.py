@@ -166,7 +166,7 @@ class PromptTests(unittest.TestCase):
 
     def test_refusal_and_long_reply(self):
         self.assertEqual(ai_chat.reply_text(response(stop_reason="refusal")), ai_chat.REFUSAL_REPLY)
-        self.assertEqual(len(ai_chat.reply_text(response("喵" * 9000))), ai_chat.REPLY_CAP + 2)  # plus "……"
+        self.assertEqual(len(ai_chat.reply_text(response("喵" * 9000))), ai_chat.REPLY_CAP)
 
     def test_long_reply_is_trimmed_at_a_sentence_end(self):
         text = "第一句說完了。" * 50

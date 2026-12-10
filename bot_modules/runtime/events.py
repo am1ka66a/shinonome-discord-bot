@@ -196,13 +196,6 @@ def register_events(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, 
             if message.channel.id == dm_relay_channel_id:
                 if not message.webhook_id and await relay_staff_reply_to_dm_user(message):
                     return
-            if (
-                message.guild
-                and message.channel.id != dm_relay_channel_id
-                and bot.user is not None
-                and bot.user in message.mentions
-            ):
-                await relay_user_message_to_staff_channel(message, is_dm=False)
             if not message.guild:
                 return
 
@@ -211,6 +204,15 @@ def register_events(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, 
                 return
             if not await allowed(bot, message.author.id):
                 return
+            if (
+                message.channel.id != dm_relay_channel_id
+                and bot.user is not None
+                and bot.user in message.mentions
+            ):
+                try:
+                    await relay_user_message_to_staff_channel(message, is_dm=False)
+                except Exception:
+                    logger.exception("on_message 轉送 @機器人 訊息至客服頻道失敗")
             if (
                 ai_chat is not None
                 and message.channel.id != dm_relay_channel_id
@@ -259,10 +261,10 @@ def register_events(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, 
                 return
             if message.guild is None:
                 return
-            if await is_message_deleted_by_bot(message.guild, message):
-                return
             author = message.author
             if author is not None and author.bot:
+                return
+            if await is_message_deleted_by_bot(message.guild, message):
                 return
             log_ch = bot.get_channel(delete_log_channel_id)
             if log_ch is None:

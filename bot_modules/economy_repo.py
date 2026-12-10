@@ -75,6 +75,32 @@ def claim_rescue_sync(
         balance = int(row[0] or 0)
         if balance > 0:
             return {"ok": False, "reason": "not_bankrupt", "balance": balance}
+        # 檢查是否有進行中的遊戲／紅包／輪盤託管注金，避免把錢藏進託管來領破產救濟。
+        import json as _json
+        uid_str = str(user_id)
+        try:
+            c.execute("SELECT escrow FROM bot_game_sessions WHERE phase IN ('active','settling')")
+            for (raw_escrow,) in c.fetchall() or ():
+                try:
+                    esc = _json.loads(raw_escrow or "{}")
+                    if isinstance(esc, dict) and int(esc.get(uid_str, 0) or 0) > 0:
+                        return {"ok": False, "reason": "has_active_escrow"}
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            c.execute("SELECT payload FROM russian_roulette_active_matches")
+            for (raw_payload,) in c.fetchall() or ():
+                try:
+                    data = _json.loads(raw_payload or "{}")
+                    stakes = data.get("stakes") if isinstance(data, dict) else None
+                    if isinstance(stakes, dict) and int(stakes.get(uid_str, 0) or 0) > 0:
+                        return {"ok": False, "reason": "has_active_escrow"}
+                except Exception:
+                    pass
+        except Exception:
+            pass
         rescue_count = int(row[2] or 0)
         if rescue_count >= 10:
             return {"ok": False, "reason": "limit_reached"}

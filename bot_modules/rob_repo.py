@@ -254,7 +254,8 @@ def apply_rob_success_db(
                 pay = min(doubled, robber_balance)
                 debt_from_shortfall = max(0, doubled - pay)
                 # pay <= robber_balance (read under lock), so this never goes below zero.
-                change_balance(c, robber_id, -pay, f"被平民自動反制（受害者:{target_id}）")
+                if pay > 0:
+                    change_balance(c, robber_id, -pay, f"被平民自動反制（受害者:{target_id}）")
                 c.execute(
                     "UPDATE users SET bail_debt=COALESCE(bail_debt,0)+%s WHERE user_id=%s",
                     (debt_from_shortfall, str(robber_id)),
@@ -270,7 +271,9 @@ def apply_rob_success_db(
                 if robber_balance_after == 0 and not already_prison and not robber_in_prison_after:
                     prison_now = now_tw_naive_func()
                     c.execute(
-                        "UPDATE users SET in_prison=1, prison_start=%s WHERE user_id=%s AND COALESCE(in_prison,0)=0",
+                        "UPDATE users SET in_prison=1, prison_start=%s, wanted_stars=0, "
+                        "wanted_hunted_count=0, last_five_robs=NULL "
+                        "WHERE user_id=%s AND COALESCE(in_prison,0)=0",
                         (prison_now, str(robber_id)),
                     )
                     c.execute(
@@ -280,14 +283,16 @@ def apply_rob_success_db(
                         (str(robber_id), str(target_id), 0, pay, 0, int(bail_cost), prison_now),
                     )
                     robber_imprisoned = True
-                change_balance(c, target_id, doubled, f"平民自動反制成功（對搶匪:{robber_id}）")
+                # 平民僅獲得搶匪實扣額，避免無準備金憑空印鈔。
+                if pay > 0:
+                    change_balance(c, target_id, pay, f"平民自動反制成功（對搶匪:{robber_id}）")
                 debt_note = ""
                 if debt_from_shortfall > 0:
                     debt_note = f"；搶匪餘額不足，差額 `{debt_from_shortfall:,}` 已記入假釋債務"
-                prison_note = "；搶匪餘額歸零，已入獄" if robber_imprisoned else ""
+                prison_note = "；搶匪餘額歸零，已入獄並清空通緝" if robber_imprisoned else ""
                 counter_note = (
                     f"\n💢 平民自動反制**成功**（機率約 {counter_pct}%）："
-                    f"當場加倍搶回 `{doubled:,}`，搶匪實扣 `{pay:,}`{debt_note}{prison_note}。"
+                    f"目標加倍反制 `{doubled:,}`，搶匪實扣並賠償 `{pay:,}`{debt_note}{prison_note}。"
                 )
             else:
                 counter_note = (

@@ -139,11 +139,16 @@ def settle_coinflip_sync(
     if picked_side not in sides:
         return {"ok": False, "reason": "bad_side"}
     uid = str(user_id)
+    share_uid = str(share_target_id or "").strip()
+    share_active = bool(share_enabled) and float(share_rate) > 0 and bool(share_uid)
     with db_conn(get_db_connection) as conn:
         c = conn.cursor()
         from bot_modules.maintenance import casino_open
         if not casino_open(c):
             return {"ok": False, "reason": "casino_closed"}
+        if share_active:
+            from bot_modules.tx_ops import lock_user_rows
+            lock_user_rows(c, [uid, share_uid])
         c.execute("SELECT balance FROM users WHERE user_id=%s FOR UPDATE", (uid,))
         row = c.fetchone()
         if not row:
@@ -169,13 +174,13 @@ def settle_coinflip_sync(
                 "UPDATE users SET total_games=total_games+1, total_profit=total_profit-%s WHERE user_id=%s",
                 (bet, uid),
             )
+            if share_active:
+                share_amt = int(bet * float(share_rate))
+                if share_amt > 0:
+                    change_balance(c, share_uid, share_amt, "拋硬幣回收切割", create=True)
         c.execute("SELECT balance FROM users WHERE user_id=%s", (uid,))
         new_balance = int((c.fetchone() or [0])[0] or 0)
         conn.commit()
-
-    # 分潤會另開連線，必須在歸還連線之後才呼叫
-    if bool(share_enabled) and float(share_rate) > 0 and not win and str(share_target_id or "").strip():
-        apply_casino_recovery_share_func(bet, "拋硬幣回收切割")
 
     return {
         "ok": True,

@@ -135,6 +135,8 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if self.resolved:
                 return await interaction.response.defer()
             await interaction_defer_if_needed(interaction, thinking=False)
+            if not await allowed(bot, self.opponent.id):
+                return await interaction_send(interaction, "❌ 你目前在黑名單中，無法參與決鬥。", ephemeral=True)
             if not _is_xiaomi(self.opponent.id):
                 await ensure_user_exists_async(self.opponent.id, 50000)
             if not await debit(interaction, self.opponent.id, self.bet, self.session_id):

@@ -46,18 +46,14 @@ def install_policy(bot, host_ids, logger):
             return False
         command = interaction.command
         name = getattr(command, "qualified_name", "")
-        read_only = name in READ_COMMANDS or name in {
-            "lottery status", "russian_roulette stats me", "russian_roulette stats wins", "russian_roulette stats rate"}
-        admin_operation = name.startswith("admin_") or name in {
-            "say", "ban", "unban", "give", "take", "setlevel", "lock", "resetall_zero", "resetall_default", "dev_list_guilds"}
-        if not read_only and not (admin_operation and interaction.user.id in host_ids):
+        if interaction.user.id not in host_ids:
             try:
                 permit = await asyncio.wait_for(allowed(bot, interaction.user.id), timeout=1.5)
             except Exception:
                 logger.exception("黑名單檢查失敗")
                 permit = False
             if not permit:
-                await interaction_send(interaction, "目前無法使用遊戲或經濟操作；查詢與客服仍可使用。", ephemeral=True)
+                await interaction_send(interaction, "❌ 你目前在黑名單中，無法使用任何指令。", ephemeral=True)
                 return False
         return await previous(interaction)
 
