@@ -53,6 +53,12 @@ def setup_bot_logging() -> logging.Logger:
         discord_log.propagate = False
         for handler in _console_handlers(fmt, level):
             discord_log.addHandler(handler)
+    modules_log = logging.getLogger("bot_modules")
+    if not any(not isinstance(h, logging.NullHandler) for h in modules_log.handlers):
+        modules_log.setLevel(level)
+        modules_log.propagate = False
+        for handler in _console_handlers(fmt, level):
+            modules_log.addHandler(handler)
     log.propagate = False
     log_path = (os.getenv("BOT_LOG_FILE") or os.getenv("LOG_FILE") or "").strip()
     if log_path:
@@ -64,6 +70,7 @@ def setup_bot_logging() -> logging.Logger:
             fh.setLevel(level)
             fh.setFormatter(fmt)
             log.addHandler(fh)
+            modules_log.addHandler(fh)
         except OSError as e:
             log.warning("無法建立日誌檔 %s: %s", log_path, e)
     return log
@@ -176,7 +183,12 @@ def create_shinonome_bot(
             await self.instance_lease.acquire_with_retry(logger)
             self.lease_task = asyncio.create_task(self.watch_instance_lease(), name="instance-lease")
             env_override = (os.getenv("DEV_RELAY_GUILD_ID") or "").strip()
-            gid: typing.Optional[int] = int(env_override) if env_override else None
+            gid: typing.Optional[int] = None
+            if env_override:
+                try:
+                    gid = int(env_override)
+                except ValueError:
+                    logger.warning("DEV_RELAY_GUILD_ID 格式無效（%r），改嘗試從轉接頻道推斷", env_override)
             if gid is None:
                 try:
                     ch = await self.fetch_channel(dm_relay_channel_id)
@@ -186,6 +198,7 @@ def create_shinonome_bot(
                     logger.warning(
                         "無法自動取得轉接頻道所在伺服器（dev_list_guilds 可能以全域註冊）: %s", e
                     )
+            self._dev_relay_guild_id = gid
             try:
                 if gid:
                     self.tree.add_command(dev_list_guilds_command, guild=discord.Object(id=gid))
@@ -264,6 +277,7 @@ def register_on_ready(
     bot.background_task_status = {}
     ready_lock = asyncio.Lock()
     initialized = False
+    synced_once = False
     bot._db_ready_event = asyncio.Event()
 
     @bot.event
@@ -272,7 +286,7 @@ def register_on_ready(
             await initialize_ready()
 
     async def initialize_ready():
-        nonlocal initialized
+        nonlocal initialized, synced_once
         discord_log_register(bot, logger, default_channel_id=dm_relay_channel_id)
         retry_delay = 5
         while not initialized and not bot.is_closed():
@@ -292,17 +306,23 @@ def register_on_ready(
                 retry_delay = min(30, retry_delay * 2)
         if not initialized:
             return
-        try:
-            synced = await bot.tree.sync()
-            logger.info("Slash 指令同步完成: %s 個", len(synced))
-        except Exception as e:
-            logger.exception("Slash 同步失敗: %s", e)
-        for guild in bot.guilds:
+        if not synced_once:
+            global_ok = False
             try:
-                gsynced = await bot.tree.sync(guild=guild)
-                logger.info("Guild 同步完成 %s: %s 個指令", guild.id, len(gsynced))
+                synced = await bot.tree.sync()
+                logger.info("Slash 指令同步完成: %s 個", len(synced))
+                global_ok = True
             except Exception as e:
-                logger.exception("Guild 同步失敗 %s: %s", guild.id, e)
+                logger.exception("Slash 同步失敗: %s", e)
+            dev_gid = getattr(bot, "_dev_relay_guild_id", None)
+            if dev_gid:
+                try:
+                    gsynced = await bot.tree.sync(guild=discord.Object(id=dev_gid))
+                    logger.info("Guild 同步完成 %s: %s 個指令", dev_gid, len(gsynced))
+                except Exception as e:
+                    logger.exception("Guild 同步失敗 %s: %s", dev_gid, e)
+            if global_ok:
+                synced_once = True
         for name, factory in {**event_tasks, **snapshot_cache_tasks}.items():
             if not name.endswith("_task"):
                 continue

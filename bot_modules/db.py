@@ -1,15 +1,15 @@
 import contextlib
 import os
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import pymysql
-from dbutils.pooled_db import PooledDB
+from dbutils.pooled_db import PooledDB, PooledDedicatedDBConnection
 import threading
 
 # PyMySQL 在 socket 已被對端關掉、或 Railway proxy 丟空封包時，會變成 InterfaceError(0, '')。
 # DBUtils 會嘗試重連；重連當下若 DB 還不可達，就會把這個空錯誤原樣丟回來。
-_TRANSIENT_DB_CODES = {0, 2003, 2006, 2013, 2014, 2045, 4031}
+_TRANSIENT_DB_CODES = {0, 1040, 1053, 1290, 1927, 2003, 2006, 2013, 2014, 2045, 4031}
 
 _mysql_pool = None
 _mysql_pool_lock = threading.Lock()
@@ -26,6 +26,14 @@ class _RecentMySQLConnection(pymysql.connections.Connection):
             raise
         self._last_verified_query = time.monotonic()
         return result
+
+    def begin(self):
+        try:
+            super().begin()
+        except BaseException:
+            self._last_verified_query = None
+            raise
+        self._last_verified_query = time.monotonic()
 
     def ping(self, reconnect=True):
         verified = getattr(self, "_last_verified_query", None)
@@ -56,9 +64,9 @@ def _mysql_connect_kwargs() -> dict:
             return {
                 "host": parsed.hostname,
                 "port": parsed.port or 3306,
-                "user": parsed.username,
-                "password": parsed.password,
-                "database": (parsed.path or "/").lstrip("/"),
+                "user": unquote(parsed.username) if parsed.username is not None else None,
+                "password": unquote(parsed.password) if parsed.password is not None else None,
+                "database": unquote((parsed.path or "/").lstrip("/")),
                 "charset": "utf8mb4",
                 "init_command": "SET time_zone = '+08:00'",
                 "connect_timeout": int(os.getenv("MYSQL_CONNECT_TIMEOUT", "10")),
@@ -106,6 +114,13 @@ def _get_mysql_pool() -> PooledDB:
                     # adds repeated remote authentication and connection setup.
                     maxusage=int(os.getenv("MYSQL_POOL_MAXUSAGE", "0")),
                     blocking=True,
+                    # Disable reset inside PooledDB._lock so a slow network ROLLBACK
+                    # cannot freeze pool checkout for the entire bot; db_conn() rolls
+                    # back open read snapshots / uncommitted work before returning.
+                    reset=False,
+                    # Only treat genuine connection-loss errors as fatal; deadlocks
+                    # (1213) and lock wait timeouts (1205) should not recycle sockets.
+                    isfatal=is_transient_db_error,
                     # ping=2（建立游標時檢查）而非預設的 1（自池中取出時檢查）：
                     # DBUtils 重連失敗時會靜默發出死連線，之後 query 才炸成
                     # InterfaceError(0, '')。檢查點放在建游標時，steady_db 的
@@ -123,8 +138,10 @@ def is_transient_db_error(exc: BaseException) -> bool:
         code = exc.args[0] if exc.args else None
         if code in _TRANSIENT_DB_CODES or code in ("", None):
             return True
-    text = str(exc)
-    return text == "(0, '')" or "InterfaceError(0, '')" in text or "(0, '')" in text
+    if isinstance(exc, (pymysql.err.MySQLError, OSError)):
+        text = str(exc)
+        return text == "(0, '')" or "InterfaceError(0, '')" in text or "(0, '')" in text
+    return False
 
 
 def call_with_db_retry(func, *args, retries: int = 3, delay: float = 0.25, **kwargs):
@@ -162,6 +179,23 @@ def _release_conn(conn, *, discard: bool = False) -> None:
         pass
 
 
+def _invalidate_verified_query(conn) -> None:
+    """Clear the cached ping timestamp on the underlying raw PyMySQL connection."""
+    cur = conn
+    for _ in range(4):
+        if cur is None:
+            return
+        if hasattr(cur, "_last_verified_query"):
+            try:
+                cur._last_verified_query = None
+            except Exception:
+                pass
+        nxt = getattr(cur, "_con", None)
+        if nxt is cur:
+            return
+        cur = nxt
+
+
 def begin_transaction(conn):
     """Tell DBUtils this is a transaction, disabling mid-transaction replay."""
     begin = getattr(conn, "begin", None)
@@ -170,7 +204,22 @@ def begin_transaction(conn):
         # a transaction; reconnecting after its first statement is unsafe.
         cursor = conn.cursor()
         cursor.close()
-        begin()
+        try:
+            begin()
+        except Exception as exc:
+            if not is_transient_db_error(exc):
+                raise
+            # Socket may have dropped inside MYSQL_HEALTHCHECK_IDLE_SECONDS
+            # where _RecentMySQLConnection.ping() skipped the network probe.
+            _invalidate_verified_query(conn)
+            inner = getattr(conn, "_con", None)
+            if inner is not None and hasattr(inner, "_transaction"):
+                inner._transaction = False
+            elif hasattr(conn, "_transaction"):
+                conn._transaction = False
+            cursor = conn.cursor()
+            cursor.close()
+            begin()
 
 
 @contextlib.contextmanager
@@ -187,11 +236,22 @@ def db_conn(connect=None, *, transaction=True):
         yield conn
     except BaseException as exc:
         discard = is_transient_db_error(exc)
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        if not discard:
+            try:
+                conn.rollback()
+            except Exception as rb_exc:
+                if is_transient_db_error(rb_exc):
+                    discard = True
         raise
+    else:
+        if isinstance(conn, PooledDedicatedDBConnection):
+            inner = getattr(conn, "_con", None)
+            if not transaction or getattr(inner, "_transaction", False):
+                try:
+                    conn.rollback()
+                except Exception as rb_exc:
+                    if is_transient_db_error(rb_exc):
+                        discard = True
     finally:
         _release_conn(conn, discard=discard)
 

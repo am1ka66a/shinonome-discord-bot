@@ -81,16 +81,30 @@ def register_events(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, 
                 logger.exception("語音獎勵發放失敗: %s", e)
 
     async def cache_cleanup_task():
-        """定時清理 bot.py 的 TTL 快取鍵，防止字典長期膨脹。"""
+        """定時清理 bot.py 的 TTL 快取鍵與閒置發言追蹤字典，防止記憶體長期膨脹。"""
         await bot.wait_until_ready()
+        idle_ttl = max(msg_db_flush_every_seconds * 2.0, exp_cooldown_seconds * 2.0, 3600.0)
         while not bot.is_closed():
             await asyncio.sleep(60)
-            if cleanup_local_caches is None:
-                continue
+            if cleanup_local_caches is not None:
+                try:
+                    cleanup_local_caches()
+                except Exception as e:
+                    logger.exception("快取清理失敗: %s", e)
             try:
-                cleanup_local_caches()
+                now_ts = time.time()
+                stale_uids = [
+                    uid for uid in list(set(pending_msg_counts) | set(last_msg_flush_ts) | set(last_exp_award_ts))
+                    if pending_msg_counts.get(uid, 0) == 0
+                    and (now_ts - last_msg_flush_ts.get(uid, 0.0)) >= idle_ttl
+                    and (now_ts - last_exp_award_ts.get(uid, 0.0)) >= idle_ttl
+                ]
+                for uid in stale_uids:
+                    pending_msg_counts.pop(uid, None)
+                    last_msg_flush_ts.pop(uid, None)
+                    last_exp_award_ts.pop(uid, None)
             except Exception as e:
-                logger.exception("快取清理失敗: %s", e)
+                logger.exception("發言追蹤字典清理失敗: %s", e)
 
     async def lottery_draw_task():
         await bot.wait_until_ready()

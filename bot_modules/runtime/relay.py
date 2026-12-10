@@ -1,5 +1,6 @@
-import datetime
 import asyncio
+import collections
+import datetime
 import io
 import re
 import typing
@@ -7,7 +8,15 @@ import typing
 import discord
 
 RelayForwardMeta = typing.Tuple[int, bool, int, int, int]
-_relay_forward_meta: typing.Dict[int, RelayForwardMeta] = {}
+_MAX_RELAY_FORWARD_META = 2000
+_relay_forward_meta: "collections.OrderedDict[int, RelayForwardMeta]" = collections.OrderedDict()
+
+
+def _remember_relay_meta(msg_id: int, meta: RelayForwardMeta) -> None:
+    _relay_forward_meta[msg_id] = meta
+    _relay_forward_meta.move_to_end(msg_id)
+    while len(_relay_forward_meta) > _MAX_RELAY_FORWARD_META:
+        _relay_forward_meta.popitem(last=False)
 
 
 def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, typing.Any]:
@@ -23,7 +32,15 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
         request_id = f"relay:{staff_msg.id}:{part}"
         if audit is not None:
             await asyncio.to_thread(audit, request_id, staff_msg.author.id, target.id, reply_id, "sending")
-        sent = await target.send(**kwargs)
+        try:
+            sent = await target.send(**kwargs)
+        except Exception:
+            if audit is not None:
+                try:
+                    await asyncio.to_thread(audit, request_id, staff_msg.author.id, target.id, reply_id, "failed")
+                except Exception:
+                    logger.warning("轉接失敗後更新審計狀態也失敗 request=%s", request_id, exc_info=True)
+            raise
         if audit is not None:
             try:
                 await asyncio.to_thread(audit, request_id, staff_msg.author.id, target.id, reply_id, "sent", sent.id)
@@ -48,7 +65,7 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
                 return None
             parsed = _relay_meta_from_forward_message(ref_msg)
             if parsed is not None:
-                _relay_forward_meta[ref_id] = parsed
+                _remember_relay_meta(ref_id, parsed)
                 return parsed
             if ref_msg.reference and ref_msg.reference.message_id:
                 ref_id = ref_msg.reference.message_id
@@ -136,17 +153,20 @@ def register_relay(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Dict[str, t
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=notify_id)]),
         )
         if is_dm:
-            _relay_forward_meta[sent.id] = (author.id, True, 0, 0, 0)
+            _remember_relay_meta(sent.id, (author.id, True, 0, 0, 0))
         elif message.guild:
-            _relay_forward_meta[sent.id] = (
-                author.id,
-                False,
-                message.guild.id,
-                message.channel.id,
-                message.id,
+            _remember_relay_meta(
+                sent.id,
+                (
+                    author.id,
+                    False,
+                    message.guild.id,
+                    message.channel.id,
+                    message.id,
+                ),
             )
         else:
-            _relay_forward_meta[sent.id] = (author.id, False, 0, 0, 0)
+            _remember_relay_meta(sent.id, (author.id, False, 0, 0, 0))
 
     async def _post_staff_reply_to_guild_channel(
         target_user_id: int,

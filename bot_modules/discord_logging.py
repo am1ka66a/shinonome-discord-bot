@@ -120,10 +120,10 @@ def register_discord_log_handler(
     if _installed:
         return
     raw = (os.getenv("LOG_DISCORD_CHANNEL_ID") or "").strip()
-    ch_id = int(raw) if raw else default_channel_id
-    if not ch_id:
-        return
     try:
+        ch_id = int(raw) if raw else default_channel_id
+        if not ch_id:
+            return
         h = DiscordLogHandler(client, ch_id)
         raw_level = os.getenv("LOG_DISCORD_LEVEL", "WARNING").upper()
         h.setLevel(getattr(logging, raw_level, logging.WARNING))

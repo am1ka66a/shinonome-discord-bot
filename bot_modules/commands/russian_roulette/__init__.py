@@ -60,6 +60,7 @@ def register_russian_roulette_commands(bot, ctx: typing.Dict[str, typing.Any]) -
             return await interaction_send(interaction, f"餘額不足或目前無法下注，需要 `{amount:,}` 東雲幣。", ephemeral=True)
         async with match.publishing():
             view = view_cls(match)
+            match.view = view
             sent = await interaction_send(interaction, content=content, embed=match.build_embed(interaction), view=view)
             try:
                 view.message = sent or await interaction.original_response()

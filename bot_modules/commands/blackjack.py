@@ -43,6 +43,17 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await store.call("debit", sid or f"bj:{inter.id}", "bj", uid, amount, str(inter.id), reason=reason)
         return await try_deduct_balance_async(uid, amount, reason)
 
+    async def refund_unstarted_game(sid, uid, amount, reason="21點開局發訊失敗退款"):
+        try:
+            if store is not None and sid:
+                await store.finish(sid, {}, reason=reason, refund=True)
+            else:
+                credit_fn = ctx.get("credit_balance_with_log_async")
+                if credit_fn is not None:
+                    await credit_fn(uid, amount, reason)
+        except Exception:
+            logger.exception("21點開局失敗退款異常 session=%s user=%s", sid, uid)
+
 
     async def _send_game(
         channel,
@@ -233,11 +244,23 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
             self.stop()
             gv = BlackjackGame(self.user, self.base_bet, self.p_bet, self.s_bet, upfront_cost=total_cost, session_id=f"bj:{inter.id}")
-            msg = await send_game(inter.channel, gv, interaction=inter)
+            try:
+                msg = await send_game(inter.channel, gv, interaction=inter)
+            except Exception:
+                logger.exception("21點 SetupView.start：開局畫面送出失敗，立即退款 session=%s user=%s", gv.session_id, inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
+                try:
+                    await interaction_send(inter, "❌ 牌局畫面送出失敗，已自動退回注金。", ephemeral=True)
+                except Exception:
+                    pass
+                return
             if msg is not None:
                 await gv.check_auto_bj(msg)
             else:
-                logger.error("21點 SetupView.start：_send_game 未回傳訊息，略過自動 BJ 結算 user=%s", inter.user.id)
+                logger.error("21點 SetupView.start：_send_game 未回傳訊息，立即退款 user=%s", inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
 
         @discord.ui.button(label="自訂下注金額", style=discord.ButtonStyle.primary)
         async def custom_bet(self, inter, btn):
@@ -332,6 +355,10 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return self.hands[self.current_hand]
 
         def update_buttons(self):
+            if len(self.hands) == 1 and len(self.p_hand) == 2 and calculate_score(self.p_hand) == 21:
+                for c in self.children:
+                    c.disabled = True
+                return
             values = {"2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "J": 10, "Q": 10, "K": 10, "A": 11}
             can_split = len(self.hands) == 1 and len(self.p_hand) == 2 and values[self.p_hand[0]["rank"]] == values[self.p_hand[1]["rank"]]
             can_double = len(self.p_hand) == 2
@@ -347,17 +374,20 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
 
         async def check_auto_bj(self, message):
             if len(self.p_hand) == 2 and calculate_score(self.p_hand) == 21:
-                self._auto_settling = True
-                for c in self.children:
-                    c.disabled = True
-                await self._edit(message=message, extra_msg="🌟 起手 BlackJack，正在自動結算...")
-                await asyncio.sleep(1.5)
-                try:
-                    await self.advance_hand(message_obj=message)
-                except Exception:
-                    logger.exception("21點 check_auto_bj 自動結算失敗 user=%s", self.user.id)
-                finally:
-                    self._auto_settling = False
+                async with self._action_lock:
+                    if getattr(self, "_game_over", False):
+                        return
+                    self._auto_settling = True
+                    for c in self.children:
+                        c.disabled = True
+                    try:
+                        await self._edit(message=message, extra_msg="🌟 起手 BlackJack，正在自動結算...")
+                        await asyncio.sleep(1.5)
+                        await self.advance_hand(message_obj=message)
+                    except Exception:
+                        logger.exception("21點 check_auto_bj 自動結算失敗 user=%s", self.user.id)
+                    finally:
+                        self._auto_settling = False
 
         async def end(self, res, prof, win=False, is_push=False, message_obj=None, interaction=None, exp_gain=0, exp_detail=""):
             if getattr(self, "_game_over", False):
@@ -530,6 +560,8 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
 
         async def on_timeout(self):
             async with self._action_lock:
+                if self._auto_settling:
+                    return
                 if self._pending_settlement and not self._game_over:
                     await self.end(*self._pending_settlement[:4], message_obj=self.message,
                                    exp_gain=self._pending_settlement[4], exp_detail=self._pending_settlement[5])
@@ -612,9 +644,9 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                     await self.advance_hand(interaction=None, message_obj=self.message)
 
     class ConfirmAllInView(discord.ui.View):
-        def __init__(self, user, parent_msg):
+        def __init__(self, user, parent_msg, parent_view=None):
             super().__init__(timeout=30)
-            self.user, self.parent_msg = user, parent_msg
+            self.user, self.parent_msg, self.parent_view = user, parent_msg, parent_view
             self._callback_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -630,31 +662,53 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if not feature_toggles.get("bj", True) or not get_is_event_active():
                 return await inter.response.send_message("打烊", ephemeral=True)
             await interaction_defer_if_needed(inter, thinking=False)
-            stats = await get_user_stats_async(self.user.id)
-            all_in_amount = int((stats[0] if stats else 0) or 0)
-            if all_in_amount < 100:
-                return await interaction_send(inter, "去乞討吧雜魚", ephemeral=True)
-            if not await debit_game(inter, self.user.id, all_in_amount, "21點 All In 開局扣款"):
-                return await interaction_send(inter, "餘額不足（可能剛轉帳/變動），請重新開局。", ephemeral=True)
-            self.stop()
-            await inter.edit_original_response(content="🔥 All In 已確認！正在為你開牌...", view=None)
-            try:
-                await self.parent_msg.delete()
-            except Exception:
-                pass
-            gv = BlackjackGame(self.user, all_in_amount, 0, 0, upfront_cost=all_in_amount, session_id=f"bj:{inter.id}")
-            try:
-                # A public follow-up: it and its later edits go through the interaction
-                # webhook, so the bot does not need access to the channel.
-                if store is not None:
-                    await store.call("checkpoint", gv.session_id, gv.snapshot())
-                msg = await inter.followup.send(embed=await gv._build_embed_async(
-                    guild_id=inter.guild.id if inter.guild else None), view=gv, wait=True)
-            except Exception:
-                logger.exception("21點 All In 開局畫面送出失敗 session=%s user=%s", gv.session_id, self.user.id)
-                return
-            gv.message = msg
-            await gv.check_auto_bj(msg)
+
+            async def _run_confirm():
+                if self.parent_view is not None and self.parent_view.is_finished():
+                    self.stop()
+                    return await interaction_send(inter, "原結算畫面已使用過，請重新開局。", ephemeral=True)
+                stats = await get_user_stats_async(self.user.id)
+                all_in_amount = int((stats[0] if stats else 0) or 0)
+                if all_in_amount < 100:
+                    return await interaction_send(inter, "去乞討吧雜魚", ephemeral=True)
+                if not await debit_game(inter, self.user.id, all_in_amount, "21點 All In 開局扣款"):
+                    return await interaction_send(inter, "餘額不足（可能剛轉帳/變動），請重新開局。", ephemeral=True)
+                if self.parent_view is not None:
+                    self.parent_view.stop()
+                self.stop()
+                try:
+                    await inter.edit_original_response(content="🔥 All In 已確認！正在為你開牌...", view=None)
+                except Exception:
+                    pass
+                try:
+                    await self.parent_msg.delete()
+                except Exception:
+                    pass
+                gv = BlackjackGame(self.user, all_in_amount, 0, 0, upfront_cost=all_in_amount, session_id=f"bj:{inter.id}")
+                try:
+                    # A public follow-up: it and its later edits go through the interaction
+                    # webhook, so the bot does not need access to the channel.
+                    if store is not None:
+                        await store.call("checkpoint", gv.session_id, gv.snapshot())
+                    msg = await inter.followup.send(embed=await gv._build_embed_async(
+                        guild_id=inter.guild.id if inter.guild else None), view=gv, wait=True)
+                except Exception:
+                    logger.exception("21點 All In 開局畫面送出失敗，立即退款 session=%s user=%s", gv.session_id, self.user.id)
+                    gv.stop()
+                    await refund_unstarted_game(gv.session_id, self.user.id, all_in_amount)
+                    try:
+                        await interaction_send(inter, "❌ All In 牌局畫面送出失敗，已自動退回注金。", ephemeral=True)
+                    except Exception:
+                        pass
+                    return
+                gv.message = msg
+                await gv.check_auto_bj(msg)
+
+            if self.parent_view is not None:
+                async with self.parent_view._callback_lock:
+                    await _run_confirm()
+            else:
+                await _run_confirm()
 
     class NewGameView(discord.ui.View):
         def __init__(self, user, last_bet, last_p_bet, last_s_bet, current_bal):
@@ -682,11 +736,23 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
             self.stop()
             gv = BlackjackGame(self.user, self.last_bet, self.last_p_bet, self.last_s_bet, upfront_cost=total_cost, session_id=f"bj:{inter.id}")
-            msg = await send_game(inter.channel, gv, interaction=inter)
+            try:
+                msg = await send_game(inter.channel, gv, interaction=inter)
+            except Exception:
+                logger.exception("21點 NewGameView.again：開局畫面送出失敗，立即退款 session=%s user=%s", gv.session_id, inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
+                try:
+                    await interaction_send(inter, "❌ 牌局畫面送出失敗，已自動退回注金。", ephemeral=True)
+                except Exception:
+                    pass
+                return
             if msg is not None:
                 await gv.check_auto_bj(msg)
             else:
-                logger.error("21點 NewGameView.again：_send_game 未回傳訊息，略過自動 BJ 結算 user=%s", inter.user.id)
+                logger.error("21點 NewGameView.again：_send_game 未回傳訊息，立即退款 user=%s", inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
 
         @discord.ui.button(label="雙倍再局 (Double)", style=discord.ButtonStyle.primary)
         @serialized_action
@@ -704,11 +770,23 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 return await inter.followup.send("餘額不足、牌局已關閉或目前無法下注", ephemeral=True)
             self.stop()
             gv = BlackjackGame(self.user, new_bet, self.last_p_bet, self.last_s_bet, upfront_cost=total_cost, session_id=f"bj:{inter.id}")
-            msg = await send_game(inter.channel, gv, interaction=inter)
+            try:
+                msg = await send_game(inter.channel, gv, interaction=inter)
+            except Exception:
+                logger.exception("21點 NewGameView.double_again：開局畫面送出失敗，立即退款 session=%s user=%s", gv.session_id, inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
+                try:
+                    await interaction_send(inter, "❌ 牌局畫面送出失敗，已自動退回注金。", ephemeral=True)
+                except Exception:
+                    pass
+                return
             if msg is not None:
                 await gv.check_auto_bj(msg)
             else:
-                logger.error("21點 NewGameView.double_again：_send_game 未回傳訊息，略過自動 BJ 結算 user=%s", inter.user.id)
+                logger.error("21點 NewGameView.double_again：_send_game 未回傳訊息，立即退款 user=%s", inter.user.id)
+                gv.stop()
+                await refund_unstarted_game(gv.session_id, self.user.id, total_cost)
 
         @discord.ui.button(label="修改下注", style=discord.ButtonStyle.secondary)
         @serialized_action
@@ -725,8 +803,13 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             await inter.edit_original_response(embed=await setup._build_embed_async(), view=setup)
 
         @discord.ui.button(label="All In (全押)", style=discord.ButtonStyle.danger)
+        @serialized_action
         async def all_in(self, inter, btn):
-            cv = ConfirmAllInView(self.user, inter.message)
+            if inter.user.id != self.user.id:
+                return
+            if self.is_finished():
+                return await interaction_send(inter, "這個重賽畫面已經使用過了。", ephemeral=True)
+            cv = ConfirmAllInView(self.user, inter.message, parent_view=self)
             await inter.response.send_message("⚠️ 警告：要全押嗎雜魚？", view=cv, ephemeral=True)
 
     @bot.tree.command(name="bj", description="開始 21 點")
