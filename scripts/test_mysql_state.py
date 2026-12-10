@@ -313,7 +313,7 @@ class MySQLStateTests(unittest.TestCase):
         self.assertEqual(stats1["games"], 5)
         self.assertEqual(stats1["wins"], 3)
         self.assertEqual(stats1["rate_rank"], 2)
-        board = rr_repo.fetch_rr_rate_leaderboard_sync(10)
+        board = rr_repo.fetch_rr_rate_leaderboard_sync(limit=10)
         self.assertEqual([r["user_id"] for r in board], ["2", "1"])
 
         day1 = datetime.datetime(2026, 12, 9, 12, 0, 0)
