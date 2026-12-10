@@ -65,7 +65,7 @@ def register_fun_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
     ) -> str:
         target_text = target_member.mention
         return (
-            template.format(target=target_text)
+            template.replace("{target}", target_text)
             .replace("<死者>", target_text)
             .replace("死者", target_text)
             .replace("擊殺者", killer.mention)
@@ -224,8 +224,9 @@ def register_fun_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         target = m_user
         template = _resolve_kill_template(death)
         resolved_item = _resolve_kill_item(item)
-        msg = _build_kill_message(template, target, interaction.user, resolved_item)
-        await interaction_send(interaction, msg)
+        msg = _build_kill_message(template, target, interaction.user, resolved_item)[:2000]
+        allowed = discord.AllowedMentions(everyone=False, roles=False, users=[target, interaction.user])
+        await interaction_send(interaction, msg, allowed_mentions=allowed)
 
     @kill.autocomplete("death")
     async def kill_death_autocomplete(

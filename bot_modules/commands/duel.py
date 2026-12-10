@@ -70,6 +70,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             self.bet = int(bet)
             self.session_id = session_id
             self.message: typing.Optional[discord.Message] = None
+            self._message_ready = asyncio.Event()
             self.resolved = False
             self._callback_lock = asyncio.Lock()
             if _is_xiaomi(opponent.id):
@@ -87,6 +88,11 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         async def xiaomi_answer(self):
             """Accept with her own money (the owner covers any shortfall), or turn it down."""
             await asyncio.sleep(random.uniform(1.5, 3))
+            if self.message is None:
+                try:
+                    await asyncio.wait_for(self._message_ready.wait(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    pass
             wallet = _xiaomi()
             with active_game_action(bot):
                 async with self._callback_lock:
@@ -533,7 +539,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if self.settled:
                 return await interaction.response.send_message("此場決鬥已結束。", ephemeral=True)
             if self.pending_outcome:
-                await interaction_defer_if_needed(interaction, ephemeral=True)
+                await interaction_defer_if_needed(interaction, ephemeral=True, thinking=False)
                 return await self.finish_pending()
             if picker_id in self.picks:
                 return await interaction.response.send_message("你本小局已經選過了。", ephemeral=True)
@@ -659,7 +665,7 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             if m.settled:
                 return await interaction.response.send_message("此場決鬥已結束。", ephemeral=True)
             if m.pending_outcome:
-                await interaction_defer_if_needed(interaction, ephemeral=True)
+                await interaction_defer_if_needed(interaction, ephemeral=True, thinking=False)
                 async with m._callback_lock:
                     await m.finish_pending()
                 return
@@ -727,6 +733,8 @@ def register_duel_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             view.message = sent or await interaction.original_response()
         except Exception:
             pass
+        finally:
+            view._message_ready.set()
 
 
 __all__ = ["register_duel_commands"]

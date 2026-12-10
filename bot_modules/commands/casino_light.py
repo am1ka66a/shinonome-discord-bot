@@ -48,6 +48,8 @@ def register_casino_light_commands(bot, ctx: typing.Dict[str, typing.Any]) -> No
         result = await settle_coinflip_async(interaction.user.id, bet, side)
         if not result.get("ok"):
             reason = result.get("reason")
+            if reason == "casino_closed":
+                return await interaction_send(interaction, "🚫 賭場目前休息中。", ephemeral=True)
             if reason == "insufficient":
                 bal = int(result.get("balance") or 0)
                 return await interaction_send(interaction,
@@ -115,6 +117,8 @@ def register_casino_light_commands(bot, ctx: typing.Dict[str, typing.Any]) -> No
         result = await buy_lottery_tickets_async(interaction.user.id, int(tickets))
         if not result.get("ok"):
             reason = result.get("reason")
+            if reason == "casino_closed":
+                return await interaction_send(interaction, "🚫 日彩池目前關閉。", ephemeral=True)
             if reason == "insufficient":
                 bal = int(result.get("balance") or 0)
                 cost = int(result.get("cost") or 0)

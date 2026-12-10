@@ -26,13 +26,12 @@ def _read(c, key: str, lock: bool = False) -> typing.Optional[dict]:
 
 def _merge(key: str, day: str, update) -> None:
     with db_cursor(commit=True) as c:
+        c.execute("INSERT IGNORE INTO bot_settings (setting_key, value_json) VALUES (%s,%s)",
+                  (key, json.dumps({"day": day})))
         stored = _read(c, key, lock=True)
         current = stored if stored and stored.get("day") == day else {"day": day}
         value = update(dict(current))
-        if stored is None:
-            c.execute("INSERT INTO bot_settings (setting_key, value_json) VALUES (%s,%s)", (key, json.dumps(value)))
-        else:
-            c.execute("UPDATE bot_settings SET value_json=%s WHERE setting_key=%s", (json.dumps(value), key))
+        c.execute("UPDATE bot_settings SET value_json=%s WHERE setting_key=%s", (json.dumps(value), key))
 
 
 def load_ai_used_sync(day: str) -> int:

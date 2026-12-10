@@ -218,5 +218,9 @@ def register_social_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await interaction_send(interaction, "至少需要 2 個選項。", ephemeral=True)
         if len(parts) > 25:
             parts = parts[:25]
-        picked = random.choice(parts)
-        await interaction_send(interaction, f"🎲 我幫你選了：**{picked}**")
+        picked = random.choice(parts)[:1900]
+        await interaction_send(
+            interaction,
+            f"🎲 我幫你選了：**{picked}**",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )

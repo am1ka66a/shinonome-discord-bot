@@ -56,16 +56,20 @@ def register_app_command_lock(
             return True
         uid = int(user.id)
         now_ts = time.monotonic()
+        busy = False
         async with guard:
             active = locks.get(uid)
             started_ts = active[1] if active else None
             if started_ts is not None and (now_ts - started_ts) < timeout_seconds:
-                await interaction.response.send_message(
-                    "⏳ 你有一個會變更資料的指令仍在執行中，請稍候再試。",
-                    ephemeral=True,
-                )
-                return False
-            locks[uid] = (interaction.id, now_ts)
+                busy = True
+            else:
+                locks[uid] = (interaction.id, now_ts)
+        if busy:
+            await interaction.response.send_message(
+                "⏳ 你有一個會變更資料的指令仍在執行中，請稍候再試。",
+                ephemeral=True,
+            )
+            return False
         return True
 
     # CommandTree.interaction_check 是一般的 coroutine 方法，不是裝飾器；

@@ -58,7 +58,7 @@ async def take_turn(view) -> None:
         await press(view, "raise_skip")
         if rt.bot.user.id in m.raised_ids:
             await rt.xiaomi().say(m.channel_id, "raise_skip")
-        return
+            return
     await press(view, "pull_trigger")
 
 

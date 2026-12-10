@@ -57,17 +57,20 @@ def fetch_rr_stats_sync(user_id: int) -> typing.Dict[str, typing.Any]:
             c.execute(
                 """SELECT COUNT(*) + 1 FROM russian_roulette_stats
                    WHERE games >= %s
-                     AND (wins * 1.0 / games > %s
-                          OR (wins * 1.0 / games = %s AND games > %s)
-                          OR (wins * 1.0 / games = %s AND games = %s AND wins > %s))""",
+                     AND (wins * %s > %s * games
+                          OR (wins * %s = %s * games AND wins > %s)
+                          OR (wins * %s = %s * games AND wins = %s AND profit > %s))""",
                 (
                     RR_LEADERBOARD_MIN_GAMES,
-                    win_rate / 100.0,
-                    win_rate / 100.0,
-                    games,
-                    win_rate / 100.0,
                     games,
                     wins,
+                    games,
+                    wins,
+                    wins,
+                    games,
+                    wins,
+                    wins,
+                    profit,
                 ),
             )
             rate_rank = int((c.fetchone() or [1])[0])

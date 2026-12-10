@@ -148,12 +148,21 @@ def create_shinonome_bot(
 
     class ShinonomeBot(commands.Bot):
         async def start(self, token: str, *, reconnect: bool = True) -> None:
-            await super().start(token, reconnect=reconnect)
+            try:
+                await super().start(token, reconnect=reconnect)
+            finally:
+                lease = getattr(self, "instance_lease", None)
+                if lease is not None and not getattr(self, "_lease_closed", False):
+                    self._lease_closed = True
+                    await lease.call("close")
             # Client.close() makes Client.start() return normally. Surface a
-            # watchdog failure here so run() exits nonzero and ON_FAILURE works.
+            # watchdog or fatal init failure here so run() exits nonzero and ON_FAILURE works.
             error = getattr(self, "_instance_lease_error", None)
             if error is not None:
                 raise RuntimeError("機器人執行權檢查失敗，需要自動重啟") from error
+            init_error = getattr(self, "_init_db_error", None)
+            if init_error is not None:
+                raise RuntimeError("資料庫初始化失敗，需要自動重啟") from init_error
 
         async def setup_hook(self) -> None:
             from bot_modules.runtime.instance_lease import InstanceLease
@@ -200,16 +209,26 @@ def create_shinonome_bot(
                     return
 
         async def close(self):
+            current = asyncio.current_task()
             task = getattr(self, "lease_task", None)
-            if task and task is not asyncio.current_task():
+            if task and task is not current:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            bg_tasks = [
+                t for t in getattr(self, "background_tasks", {}).values()
+                if t is not None and not t.done() and t is not current
+            ]
+            for bg in bg_tasks:
+                bg.cancel()
+            if bg_tasks:
+                await asyncio.gather(*bg_tasks, return_exceptions=True)
             try:
                 await super().close()
             finally:
                 lease = getattr(self, "instance_lease", None)
-                if lease is not None:
+                if lease is not None and not getattr(self, "_lease_closed", False):
+                    self._lease_closed = True
                     await lease.call("close")
 
     bot = ShinonomeBot(command_prefix="!", intents=intents)
@@ -258,7 +277,9 @@ def register_on_ready(
                 logger.info("資料庫初始化完成")
             except Exception as e:
                 if not is_transient_db_error(e):
-                    logger.exception("init_db 失敗: %s", e)
+                    logger.exception("init_db 失敗，停止服務避免成為無回應實例: %s", e)
+                    bot._init_db_error = e
+                    await bot.close()
                     return
                 logger.warning("資料庫暫時無法連線，%s 秒後重試初始化（%s）", retry_delay, type(e).__name__)
                 await asyncio.sleep(retry_delay)

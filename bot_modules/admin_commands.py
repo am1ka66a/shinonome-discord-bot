@@ -369,12 +369,15 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
 
         @discord.ui.button(label="取消", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if interaction.user.id != self.owner_id:
-                return await interaction.response.send_message("只有原操作管理者可取消。", ephemeral=True)
+            await interaction_defer_if_needed(interaction, ephemeral=True, thinking=False)
+            if interaction.user.id != self.owner_id or not is_slash_host(interaction):
+                return await interaction_send(interaction, "只有原操作管理者可取消。", ephemeral=True)
             async with self.guard:
+                if self.done:
+                    return await interaction_send(interaction, "此操作已完成。", ephemeral=True)
                 self.done = True
                 self.stop()
-                await interaction.response.edit_message(content="已取消重置。", view=None)
+                await interaction.edit_original_response(content="已取消重置。", view=None)
 
     async def show_reset(interaction, target, reset_stats):
         await interaction_defer_if_needed(interaction, ephemeral=True)

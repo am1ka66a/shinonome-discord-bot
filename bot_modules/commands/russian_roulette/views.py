@@ -99,21 +99,24 @@ async def finish_turn_timeout(view: discord.ui.View, *, reason: str) -> None:
         return
     winner_uid = await m.eliminate_royale(actor_uid, timeout=True)
     disable_all(view)
-    try:
+    if winner_uid:
+        await quiet_edit(
+            m.message,
+            content=None,
+            embed=m.build_embed(finished=True, loser_uid=actor_uid, winner_uid=winner_uid, timeout_loss=True),
+            view=RrHistoryView(m),
+        )
+    else:
+        play_view = RrShootView(m)
+        m.view = play_view
+        await m.persist("playing")
         if m.message:
-            if winner_uid:
-                await m.message.edit(
-                    content=None,
-                    embed=m.build_embed(finished=True, loser_uid=actor_uid, winner_uid=winner_uid, timeout_loss=True),
-                    view=RrHistoryView(m),
-                )
-            else:
-                play_view = RrShootView(m)
-                m.view = play_view
+            try:
                 await m.message.edit(embed=m.build_embed(), view=play_view)
-                await m.persist("playing")
-    except Exception:
-        pass
+            except Exception:
+                m.request_restore()
+        else:
+            m.request_restore()
     view.stop()
 
 
@@ -255,14 +258,17 @@ class RrRematchView(RrView):
             await self._try_start(interaction)
 
     async def on_timeout(self):
-        # 重賽逾時後只留下歷程按鈕，讓大家還能回顧這場
-        if self.finished_match is not None:
-            replacement: discord.ui.View = RrHistoryView(self.finished_match)
-        else:
-            disable_all(self)
-            replacement = self
-        await quiet_edit(self.message, view=replacement)
-        self.stop()
+        async with self._callback_lock:
+            if self.started:
+                return
+            # 重賽逾時後只留下歷程按鈕，讓大家還能回顧這場
+            if self.finished_match is not None:
+                replacement: discord.ui.View = RrHistoryView(self.finished_match)
+            else:
+                disable_all(self)
+                replacement = self
+            await quiet_edit(self.message, view=replacement)
+            self.stop()
 
 
 class RrInviteView(RrView):
@@ -386,22 +392,38 @@ class RrRoyaleLobbyView(RrView):
         bot = rt.bot
         await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
+        if interaction.user.id != m.host_id:
+            return await rt.interaction_send(interaction, "只有主持人可以邀請小咪。", ephemeral=True)
         wallet = rt.xiaomi()
         if wallet is None or bot.user is None:
             return await rt.interaction_send(interaction, "小咪現在不能參加。", ephemeral=True)
-        if bot.user.id in m.participant_ids:
-            return await rt.interaction_send(interaction, "小咪已經在名單裡了。", ephemeral=True)
-        if m.lobby_started or m.settled:
-            return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
-        if rr_match_repo.user_active_match_id(bot.user.id):
-            rt.schedule(wallet.say(m.channel_id, "busy"))
-            return await rt.interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
-        if not await wallet.top_up(m.bet_base, m.channel_id):
-            rt.schedule(wallet.say(m.channel_id, "broke"))
-            return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
-        await type(self).join(self, xiaomi_player.XiaomiInteraction(m), None)
-        if bot.user.id in m.participant_ids:
-            rt.schedule(wallet.say(m.channel_id, "join"))
+        async with m.lock:
+            if m.lobby_started or m.settled:
+                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
+            if bot.user.id in m.participant_ids:
+                return await rt.interaction_send(interaction, "小咪已經在名單裡了。", ephemeral=True)
+            if len(m.participant_ids) >= RR_ROYALE_MAX_PLAYERS:
+                return await rt.interaction_send(interaction, "名額已滿。", ephemeral=True)
+            if rr_match_repo.user_active_match_id(bot.user.id):
+                rt.schedule(wallet.say(m.channel_id, "busy"))
+                return await rt.interaction_send(interaction, "小咪正在別場對局中。", ephemeral=True)
+            if not await wallet.top_up(m.bet_base, m.channel_id):
+                rt.schedule(wallet.say(m.channel_id, "broke"))
+                return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
+            uid = bot.user.id
+            candidate = m.to_payload()
+            candidate["participant_ids"] = [*m.participant_ids, uid]
+            candidate["alive_ids"] = list(candidate["participant_ids"])
+            candidate["stakes"][str(uid)] = m.bet_base
+            if not await m.fund({uid: m.bet_base}, interaction.id, "俄羅斯輪盤淘汰賽入場", "lobby", candidate):
+                return await rt.interaction_send(interaction, "小咪這次不參加。", ephemeral=True)
+            m.participant_ids.append(uid)
+            m.stakes[uid] = m.bet_base
+            m.alive_ids = list(m.participant_ids)
+            await interaction.edit_original_response(embed=m.build_embed(interaction), view=self)
+            await remember_message(m, interaction)
+            await m.persist("lobby")
+        rt.schedule(wallet.say(m.channel_id, "join"))
 
     @discord.ui.button(label="🚪 退賽", style=discord.ButtonStyle.secondary)
     async def leave(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -429,16 +451,19 @@ class RrRoyaleLobbyView(RrView):
 
     @discord.ui.button(label="🧹 解散", style=discord.ButtonStyle.secondary)
     async def disband(self, interaction: discord.Interaction, button: discord.ui.Button):
+        rt = self.rt
+        await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
         async with m.lock:
             if m.lobby_started or m.settled:
-                return await interaction.response.send_message("這場已開始或結束。", ephemeral=True)
+                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
             if interaction.user.id != m.host_id:
-                return await interaction.response.send_message("只有主持人可以解散這場淘汰賽。", ephemeral=True)
+                return await rt.interaction_send(interaction, "只有主持人可以解散這場淘汰賽。", ephemeral=True)
             refunded = list(m.participant_ids)
             total = m.pot
+            await m.refund_participants("俄羅斯輪盤淘汰賽解散退款", refunded)
             disable_all(self)
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 content=(
                     f"🧹 <@{m.host_id}> 解散了淘汰賽，"
                     f"已退回共 `{total:,}` 東雲幣給 {len(refunded)} 位玩家。"
@@ -446,19 +471,21 @@ class RrRoyaleLobbyView(RrView):
                 embed=None,
                 view=self,
             )
-            await m.refund_participants("俄羅斯輪盤淘汰賽解散退款", refunded)
         self.stop()
 
     @discord.ui.button(label="🚀 開始", style=discord.ButtonStyle.danger)
     async def start(self, interaction: discord.Interaction, button: discord.ui.Button):
+        rt = self.rt
+        await rt.interaction_defer_if_needed(interaction, thinking=False)
         m = self.match
         async with m.lock:
             if m.lobby_started or m.settled:
-                return await interaction.response.send_message("這場已開始或結束。", ephemeral=True)
+                return await rt.interaction_send(interaction, "這場已開始或結束。", ephemeral=True)
             if interaction.user.id != m.host_id:
-                return await interaction.response.send_message("只有主持人可以開始。", ephemeral=True)
+                return await rt.interaction_send(interaction, "只有主持人可以開始。", ephemeral=True)
             if len(m.participant_ids) < RR_ROYALE_MIN_PLAYERS:
-                return await interaction.response.send_message(
+                return await rt.interaction_send(
+                    interaction,
                     f"至少需要 {RR_ROYALE_MIN_PLAYERS} 人才能開始。",
                     ephemeral=True,
                 )
@@ -468,7 +495,7 @@ class RrRoyaleLobbyView(RrView):
             play_view = RrShootView(m)
             m.view = play_view
             bullet_count = len(m.bullet_positions)
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 content=(
                     f"🚀 淘汰賽開始！共 {len(m.participant_ids)} 人｜"
                     f"**{m.chambers}** 膛 **{bullet_count}** 彈"

@@ -7,6 +7,8 @@
   per event, even if it jumps two levels).
 """
 import asyncio
+import contextlib
+import contextvars
 import datetime
 import random
 import re
@@ -50,6 +52,9 @@ def loss_level(loss: int, step: int = APOLOGY_STEP) -> int:
     return max(0, int(loss)) // step
 
 
+_WALLET_LOCK_HELD: contextvars.ContextVar[bool] = contextvars.ContextVar("_xiaomi_wallet_lock_held", default=False)
+
+
 class XiaomiWallet:
     def __init__(self, bot, *, owner_id: int, logger):
         self.bot = bot
@@ -65,6 +70,7 @@ class XiaomiWallet:
         self.daily_store = None
         self.random = random.random
         self.clock = time.monotonic
+        self._wallet_lock = asyncio.Lock()
 
     @property
     def bot_id(self) -> typing.Optional[int]:
@@ -74,19 +80,32 @@ class XiaomiWallet:
     def is_xiaomi(self, uid) -> bool:
         return self.bot_id is not None and uid is not None and int(uid) == int(self.bot_id)
 
+    @contextlib.asynccontextmanager
+    async def _acquire_wallet_lock(self):
+        if _WALLET_LOCK_HELD.get():
+            yield
+            return
+        async with self._wallet_lock:
+            token = _WALLET_LOCK_HELD.set(True)
+            try:
+                yield
+            finally:
+                _WALLET_LOCK_HELD.reset(token)
+
     async def top_up(self, need: int, channel_id: typing.Optional[int] = None) -> bool:
         """Make sure 小咪 holds ``need``, taking only the shortfall from the owner; False if he can't cover it."""
-        try:
-            moved = await asyncio.to_thread(xiaomi_repo.top_up_sync, self.owner_id, self.bot_id, int(need))
-        except Exception:
-            self.logger.exception("小咪向主人調度資金失敗 need=%s", need)
-            return False
-        if moved is None:
-            return False
-        if moved:
-            self.logger.info("小咪錢不夠，從主人帳戶補了 %s", moved)
-            await self.check_apology(channel_id)
-        return True
+        async with self._acquire_wallet_lock():
+            try:
+                moved = await asyncio.to_thread(xiaomi_repo.top_up_sync, self.owner_id, self.bot_id, int(need))
+            except Exception:
+                self.logger.exception("小咪向主人調度資金失敗 need=%s", need)
+                return False
+            if moved is None:
+                return False
+            if moved:
+                self.logger.info("小咪錢不夠，從主人帳戶補了 %s", moved)
+                await self.check_apology(channel_id)
+            return True
 
     async def handle_redpacket_request(self, message) -> None:
         """20% of asks get 50,000 to 1,000,000 from 小咪's account, at most once a day per member.
@@ -132,16 +151,17 @@ class XiaomiWallet:
             self.logger.exception("小咪回覆紅包請求失敗 user=%s", uid)
 
     async def give(self, receiver_id: int, amount: int, channel_id: typing.Optional[int] = None) -> bool:
-        if not await self.top_up(amount, channel_id):
-            return False
-        try:
-            paid = await asyncio.to_thread(xiaomi_repo.gift_sync, self.bot_id, receiver_id, amount)
-        except Exception:
-            self.logger.exception("小咪發紅包失敗 receiver=%s amount=%s", receiver_id, amount)
-            return False
-        if paid:
-            self.logger.info("小咪發紅包給 %s：%s", receiver_id, amount)
-        return paid
+        async with self._acquire_wallet_lock():
+            if not await self.top_up(amount, channel_id):
+                return False
+            try:
+                paid = await asyncio.to_thread(xiaomi_repo.gift_sync, self.bot_id, receiver_id, amount)
+            except Exception:
+                self.logger.exception("小咪發紅包失敗 receiver=%s amount=%s", receiver_id, amount)
+                return False
+            if paid:
+                self.logger.info("小咪發紅包給 %s：%s", receiver_id, amount)
+            return paid
 
     async def _spent(self) -> typing.Optional[int]:
         """What 小咪 has used up of the owner's money: top-ups only, not coins he chose to give her."""
@@ -170,8 +190,10 @@ class XiaomiWallet:
         except Exception:
             self.logger.exception("讀取今天的小咪紅包得主失敗")
             return
-        if day == self.redpacket_day:
-            self.redpacket_won |= won
+        if day != self.redpacket_day:
+            self.redpacket_day, self.redpacket_won = day, set()
+            self.redpacket_last_ask.clear()
+        self.redpacket_won |= won
 
     async def prime(self) -> None:
         """Remember how far her spending already is, so only new 100M steps get an apology."""

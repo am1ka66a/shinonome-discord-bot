@@ -93,13 +93,13 @@ def fetch_casino_share_stats_rows(days: int = 7):
     days = max(1, int(days))
     with db_cursor() as c:
         c.execute(
-            "SELECT COALESCE(SUM(amount), 0) FROM logs "
+            "SELECT COALESCE(SUM(amount), 0) FROM casino_logs "
             "WHERE user_id=%s AND amount > 0 AND reason LIKE %s",
             (config.CASINO_RECOVERY_SHARE_TARGET_ID, f"{config.CASINO_RECOVERY_SHARE_REASON_PREFIX}%"),
         )
         total_row = c.fetchone()
         c.execute(
-            "SELECT COALESCE(SUM(amount), 0) FROM logs "
+            "SELECT COALESCE(SUM(amount), 0) FROM casino_logs "
             "WHERE user_id=%s AND amount > 0 AND reason LIKE %s "
             "AND created_at >= DATE_SUB(NOW(), INTERVAL %s DAY)",
             (
@@ -110,7 +110,7 @@ def fetch_casino_share_stats_rows(days: int = 7):
         )
         recent_row = c.fetchone()
         c.execute(
-            "SELECT reason, COALESCE(SUM(amount), 0) AS s FROM logs "
+            "SELECT reason, COALESCE(SUM(amount), 0) AS s FROM casino_logs "
             "WHERE user_id=%s AND amount > 0 AND reason LIKE %s "
             "GROUP BY reason ORDER BY s DESC LIMIT 10",
             (config.CASINO_RECOVERY_SHARE_TARGET_ID, f"{config.CASINO_RECOVERY_SHARE_REASON_PREFIX}%"),

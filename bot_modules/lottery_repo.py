@@ -137,6 +137,9 @@ def buy_lottery_tickets_sync(
 
     with db_conn() as conn:
         c = conn.cursor()
+        from bot_modules.maintenance import casino_open
+        if not casino_open(c):
+            return {"ok": False, "reason": "casino_closed"}
         # Match finalization's lock order: round first, then user.
         c.execute(
             "INSERT INTO lottery_rounds (week_key, pool_amount, ticket_count) VALUES (%s, 0, 0) "

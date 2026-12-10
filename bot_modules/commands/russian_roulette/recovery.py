@@ -25,19 +25,32 @@ async def recover_one(rt: RouletteRuntime, record: typing.Dict[str, typing.Any])
         record = current
     match = rt.Match.from_record(record)
     refund_reason = "俄羅斯輪盤恢復失敗退款"
+    refund_targets = (
+        list(match.alive_ids)
+        if match.mode == "royale" and match.lobby_started
+        else list(match.participant_ids)
+    )
     guild = rt.bot.get_guild(match.guild_id)
-    channel = guild.get_channel(match.channel_id) if guild else None
-    if not isinstance(channel, discord.TextChannel):
-        await match.refund_participants(refund_reason, match.participant_ids)
+    channel = (
+        (guild.get_channel_or_thread(match.channel_id) if hasattr(guild, "get_channel_or_thread") else guild.get_channel(match.channel_id))
+        if guild
+        else rt.bot.get_channel(match.channel_id)
+    )
+    if not isinstance(channel, discord.abc.Messageable):
+        await match.refund_participants(refund_reason, refund_targets)
         return
     message = None
     if record.get("message_id"):
         try:
             message = await channel.fetch_message(int(record["message_id"]))
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        except (discord.NotFound, discord.Forbidden):
+            message = None
+        except discord.HTTPException as exc:
+            if exc.status >= 500 or exc.status == 429:
+                raise
             message = None
     if message is None:
-        await match.refund_participants(refund_reason, match.participant_ids)
+        await match.refund_participants(refund_reason, refund_targets)
         return
     match.message = message
     phase = str(record.get("phase") or "")
@@ -52,8 +65,12 @@ async def recover_one(rt: RouletteRuntime, record: typing.Dict[str, typing.Any])
     match.view = view
     try:
         await message.edit(embed=match.build_embed(), view=view)
+    except discord.HTTPException as exc:
+        if exc.status >= 500 or exc.status == 429:
+            raise
+        await match.refund_participants(refund_reason, refund_targets)
     except Exception:
-        await match.refund_participants(refund_reason, match.participant_ids)
+        await match.refund_participants(refund_reason, refund_targets)
 
 
 def register_recovery(rt: RouletteRuntime) -> None:

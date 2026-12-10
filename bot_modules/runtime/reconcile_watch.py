@@ -69,8 +69,9 @@ async def run_reconcile_watch(
                 logger.warning("每日對帳：%s 個帳戶不符，差額合計 %+d，不存在帳戶 %s 個",
                                report.accounts - report.matched, report.total_drift, report.orphan_users)
                 if signature != reported:
-                    await notify(bot, admin_ids, alert_text(report), logger)
-                    reported = signature
+                    sent = await notify(bot, admin_ids, alert_text(report), logger)
+                    if not isinstance(sent, int) or sent > 0:
+                        reported = signature
             else:
                 if reported is not None:
                     logger.info("每日對帳：已恢復全部相符")

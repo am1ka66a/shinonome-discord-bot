@@ -51,6 +51,7 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
     _good_citizen_cache: typing.Optional[typing.Tuple[float, typing.List[typing.Tuple]]] = None
     _wanted_status_cache: typing.Dict[str, typing.Tuple[float, typing.Any]] = {}
     _wanted_cache_lock = asyncio.Lock()
+    _wanted_cache_gen = 0
     _metrics_counters: typing.Dict[str, int] = {
         "wanted_status_hit": 0,
         "wanted_status_miss": 0,
@@ -196,8 +197,10 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
                 async with _metrics_lock:
                     _metrics_counters["wanted_list_hit"] += 1
                 return cached[1]
+            gen = _wanted_cache_gen
             rows = await db_to_thread(fetch_wanted_list_rows_sync)
-            _wanted_list_cache = (now_ts, rows)
+            if _wanted_cache_gen == gen:
+                _wanted_list_cache = (now_ts, rows)
             async with _metrics_lock:
                 _metrics_counters["wanted_list_miss"] += 1
             return rows
@@ -217,8 +220,10 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
                 async with _metrics_lock:
                     _metrics_counters["good_citizen_hit"] += 1
                 return cached[1]
+            gen = _wanted_cache_gen
             rows = await db_to_thread(fetch_good_citizen_rows_sync)
-            _good_citizen_cache = (now_ts, rows)
+            if _wanted_cache_gen == gen:
+                _good_citizen_cache = (now_ts, rows)
             async with _metrics_lock:
                 _metrics_counters["good_citizen_miss"] += 1
             return rows
@@ -238,8 +243,10 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
                 async with _metrics_lock:
                     _metrics_counters["wanted_status_hit"] += 1
                 return cached[1]
+            gen = _wanted_cache_gen
             row = await db_to_thread(fetch_wanted_status_row_sync, user_id)
-            _wanted_status_cache[key] = (now_ts, row)
+            if _wanted_cache_gen == gen:
+                _wanted_status_cache[key] = (now_ts, row)
             async with _metrics_lock:
                 _metrics_counters["wanted_status_miss"] += 1
             return row
@@ -302,7 +309,8 @@ def register_snapshot_cache(bot, ctx: typing.Dict[str, typing.Any]) -> typing.Di
                 store.pop(k, None)
 
     def _invalidate_wanted_caches(*user_ids: int) -> None:
-        nonlocal _wanted_list_cache, _good_citizen_cache
+        nonlocal _wanted_list_cache, _good_citizen_cache, _wanted_cache_gen
+        _wanted_cache_gen += 1
         _wanted_list_cache = None
         _good_citizen_cache = None
         for uid in user_ids:
