@@ -18,7 +18,7 @@ def fetch_user_cooldowns_sync(user_id: int) -> typing.Dict[str, typing.Any]:
         c.execute(
             """SELECT last_beg, last_rescue, last_rob, last_bicycle, last_role_change,
                   last_good_citizen_cert_action, last_wanted_buyout, role, balance, rescue_count,
-                  good_citizen_cert_active
+                  good_citizen_cert_active, good_citizen_cert_broken_until
            FROM users WHERE user_id=%s""",
             (uid,),
         )
@@ -80,7 +80,32 @@ def fetch_user_cooldowns_sync(user_id: int) -> typing.Dict[str, typing.Any]:
             _cd("通緝買斷 `/wanted_buyout`", last_buyout, domain_sync.WANTED_BUYOUT_COOLDOWN_SECONDS, always=bool(last_buyout))
         _cd("轉職 `/role_choose`", last_role_change, domain_sync.ROLE_CHANGE_COOLDOWN_SECONDS, always=bool(last_role_change))
         if role == "civilian":
-            _cd("良民證 `/good_citizen`", last_gc, domain_sync.GOOD_CITIZEN_CERT_COOLDOWN_SECONDS, always=bool(last_gc))
+            raw_broken = row[11] if len(row) > 11 else None
+            if isinstance(raw_broken, datetime.datetime):
+                broken_until = raw_broken
+            elif isinstance(raw_broken, str) and raw_broken.strip():
+                try:
+                    broken_until = datetime.datetime.fromisoformat(raw_broken.strip())
+                except ValueError:
+                    broken_until = None
+            else:
+                broken_until = None
+            gc_next = None
+            if last_gc:
+                candidate = last_gc + datetime.timedelta(seconds=domain_sync.GOOD_CITIZEN_CERT_COOLDOWN_SECONDS)
+                if candidate > now:
+                    gc_next = candidate
+            if broken_until and broken_until > now and (gc_next is None or broken_until > gc_next):
+                gc_next = broken_until
+            if gc_next is not None:
+                items.append({
+                    "name": "良民證 `/good_citizen`",
+                    "ready": False,
+                    "next_dt": gc_next,
+                    "note": "已被摧毀封鎖" if (broken_until and gc_next == broken_until) else None,
+                })
+            elif last_gc:
+                items.append({"name": "良民證 `/good_citizen`", "ready": True, "next_dt": None})
         _cd("偷腳踏車 `/bicycle`", last_bicycle, config.BICYCLE_COOLDOWN_SECONDS, always=bool(last_bicycle))
 
     return {"items": items}

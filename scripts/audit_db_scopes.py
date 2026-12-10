@@ -6,14 +6,12 @@ CM_NAMES = {"db_cursor", "db_conn"}
 problems = []
 
 
-def is_db_with(node):
-    for item in node.items:
-        call = item.context_expr
-        if isinstance(call, ast.Call):
-            fn = call.func
-            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
-            if name in CM_NAMES:
-                return name
+def _db_cm_name(expr):
+    if isinstance(expr, ast.Call):
+        fn = expr.func
+        name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
+        if name in CM_NAMES:
+            return name
     return None
 
 
@@ -29,17 +27,30 @@ class Scanner(ast.NodeVisitor):
         self._with(node)
 
     def _with(self, node):
-        name = is_db_with(node)
-        if name:
-            self.depth += 1
+        entered = 0
+        for item in node.items:
+            name = _db_cm_name(item.context_expr)
+            if name:
+                if self.depth > 0:
+                    problems.append(
+                        (self.path, node.lineno, f"nested {name}() (opens its own connection) while holding one")
+                    )
+                # Visit arguments of the DB context manager call before incrementing depth.
+                for arg in item.context_expr.args:
+                    self.visit(arg)
+                for kw in item.context_expr.keywords:
+                    self.visit(kw.value)
+                self.depth += 1
+                entered += 1
+            else:
+                self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                self.visit(item.optional_vars)
+        try:
             for child in node.body:
-                self.generic_visit_body(child)
-            self.depth -= 1
-        else:
-            self.generic_visit(node)
-
-    def generic_visit_body(self, node):
-        self.visit(node)
+                self.visit(child)
+        finally:
+            self.depth -= entered
 
     def visit_Await(self, node):
         if self.depth > 0:
@@ -57,11 +68,15 @@ class Scanner(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-root = pathlib.Path(".")
+root = pathlib.Path(__file__).resolve().parents[1]
+IGNORED_PARTS = {
+    ".venv", "venv", "env", "ENV", ".claude", "__pycache__", ".git",
+    ".local-state", ".local-runtime", "node_modules",
+}
 files = [
     p
     for p in root.rglob("*.py")
-    if not any(part in {".venv", "__pycache__", ".git", ".local-state", ".local-runtime", "node_modules"} for part in p.parts)
+    if not any(part in IGNORED_PARTS for part in p.relative_to(root).parts)
 ]
 
 # Derive the acquirer set from the code itself: any function whose body opens a connection,
@@ -93,7 +108,7 @@ for p, tree in trees.items():
         if opens:
             direct.add(fn.name)
 
-ACQUIRERS = set(direct)
+ACQUIRERS = set(direct) | {"get_db_connection"}
 for _ in range(6):  # transitive closure
     grown = {n for n, callees in calls_of.items() if callees & ACQUIRERS}
     if grown <= ACQUIRERS:

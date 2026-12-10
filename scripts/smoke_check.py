@@ -41,7 +41,11 @@ def import_modules() -> None:
         register_social_commands,
         register_stats_commands,
         register_wanted_commands,
+        register_xiaomi_memory_commands,
     )
+    from bot_modules.commands.admin_audit import register_admin_audit_commands
+    assert register_admin_audit_commands
+    assert register_xiaomi_memory_commands
     assert assembly.register_all_commands
     assert bot_core.create_shinonome_bot
     assert domain_sync.claim_daily_reward
@@ -85,6 +89,7 @@ def bot_py_ctx_names() -> None:
     src = open(ROOT / "bot.py", encoding="utf-8").read()
     tree = ast.parse(src)
     ctx_keys: typing.Set[str] = set()
+    ctx_values: typing.List[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -94,15 +99,27 @@ def bot_py_ctx_names() -> None:
             continue
         if len(node.args) < 2 or not isinstance(node.args[1], ast.Dict):
             raise AssertionError("register_all_commands second arg must be dict literal")
-        for k in node.args[1].keys:
+        for k, v in zip(node.args[1].keys, node.args[1].values):
             if isinstance(k, ast.Constant):
                 ctx_keys.add(str(k.value))
-    pre = src.split("assembly.register_all_commands")[0]
-    async_keys = set(build_async_wrappers(domain_sync))
-    defined = set(pre.split()) | async_keys
-    missing = [k for k in sorted(ctx_keys) if k not in pre and k not in async_keys]
+            if isinstance(v, ast.Name):
+                ctx_values.append(v.id)
+    defined: typing.Set[str] = set(build_async_wrappers(domain_sync))
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    defined.add(target.id)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            defined.add(stmt.target.id)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(stmt.name)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                defined.add(alias.asname or alias.name.split(".")[0])
+    missing = sorted(name for name in set(ctx_values) if name not in defined)
     if missing:
-        raise AssertionError(f"ctx keys possibly undefined: {missing}")
+        raise AssertionError(f"ctx values undefined in bot.py: {missing}")
 
 
 def domain_sync_exports() -> None:
@@ -123,8 +140,13 @@ def assembly_ctx_complete() -> None:
     import re
     import ast
 
-    asm = open(ROOT / "bot_modules" / "assembly.py", encoding="utf-8").read()
-    needed = set(re.findall(r'ctx\["([^"]+)"\]', asm))
+    needed: typing.Set[str] = set()
+    for rel in (
+        Path("bot_modules") / "assembly.py",
+        Path("bot_modules") / "commands" / "admin_audit.py",
+        Path("bot_modules") / "commands" / "xiaomi_memory.py",
+    ):
+        needed.update(re.findall(r'ctx\["([^"]+)"\]', (ROOT / rel).read_text(encoding="utf-8")))
     tree = ast.parse(open(ROOT / "bot.py", encoding="utf-8").read())
     provided: typing.Set[str] = set()
     for node in ast.walk(tree):

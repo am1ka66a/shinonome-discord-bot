@@ -14,10 +14,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-BALANCE_WRITE = re.compile(r"\bbalance\s*=|ON\s+DUPLICATE\s+KEY\s+UPDATE\s+balance", re.I)
+BALANCE_WRITE = re.compile(
+    r"\bbalance\s*=|ON\s+DUPLICATE\s+KEY\s+UPDATE\s+balance|REPLACE\s+INTO\s+users\b", re.I)
 LEDGER_WRITE = re.compile(r"INSERT\s+(IGNORE\s+)?INTO\s+(casino_)?logs\b", re.I)
 NEW_ACCOUNT_WITH_MONEY = re.compile(
-    r"INSERT\s+(IGNORE\s+)?INTO\s+users\s*\([^)]*\bbalance\b[^)]*\)\s*VALUES\s*\((?![^)]*%s\s*,\s*0\b)", re.I)
+    r"INSERT\s+(IGNORE\s+)?INTO\s+users\s*"
+    r"(?:\([^)]*\bbalance\b[^)]*\)\s*VALUES\s*\((?![^)]*%s\s*,\s*0\b)|VALUES\s*\()", re.I)
 
 # The helper itself, the legacy standalone ledger helpers and the one-off
 # migration seed are the only places allowed to write these tables directly.
@@ -27,9 +29,24 @@ LEDGER_ALLOWED = {"bot_modules/tx_ops.py", "bot_modules/db.py", "bot_modules/mig
 
 def string_literals(path):
     source = path.read_text(encoding="utf-8")
+    fstring_start = getattr(tokenize, "FSTRING_START", None)
+    fstring_middle = getattr(tokenize, "FSTRING_MIDDLE", None)
+    fstring_end = getattr(tokenize, "FSTRING_END", None)
+    # Stack of [start_line, chunks] for Python 3.12+ PEP 701 f-string tokens.
+    fstack = []
     for tok in tokenize.generate_tokens(io.StringIO(source).readline):
         if tok.type == tokenize.STRING:
             yield tok.start[0], tok.string
+        elif fstring_start is not None and tok.type == fstring_start:
+            fstack.append([tok.start[0], []])
+        elif fstring_middle is not None and tok.type == fstring_middle and fstack:
+            fstack[-1][1].append(tok.string)
+        elif fstring_end is not None and tok.type == fstring_end and fstack:
+            start_line, parts = fstack.pop()
+            joined = "{expr}".join(parts)
+            yield start_line, joined
+            if fstack:
+                fstack[-1][1].append(joined)
 
 
 def source_files():
@@ -66,13 +83,23 @@ class LedgerGuardTests(unittest.TestCase):
             "UPDATE users SET last_beg=%s, balance = balance + %s",
             "INSERT INTO users (user_id, balance) VALUES (%s, 500) ON DUPLICATE KEY UPDATE balance=balance+500",
             "UPDATE users SET balance=GREATEST(0, balance-%s)",
+            "REPLACE INTO users (user_id, balance) VALUES (%s, %s)",
         ]
         for sql in samples:
             self.assertRegex(sql, BALANCE_WRITE)
         self.assertRegex("INSERT INTO casino_logs (user_id) VALUES (%s)", LEDGER_WRITE)
         self.assertRegex("INSERT INTO users (user_id, balance) VALUES (%s, %s)", NEW_ACCOUNT_WITH_MONEY)
+        self.assertRegex("INSERT INTO users VALUES (%s, 500)", NEW_ACCOUNT_WITH_MONEY)
         self.assertNotRegex("INSERT IGNORE INTO users (user_id,balance) VALUES (%s,0)", NEW_ACCOUNT_WITH_MONEY)
         self.assertNotRegex("SELECT COALESCE(balance,0) FROM users", BALANCE_WRITE)
+
+    def test_guard_catches_pep701_fstrings(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sneaky.py"
+            sample.write_text('sql = f"UPDATE users SET balance={amt} WHERE user_id=%s"\n', encoding="utf-8")
+            literals = list(string_literals(sample))
+        self.assertTrue(any(BALANCE_WRITE.search(lit) for _, lit in literals))
 
 
 class ChangeBalanceTests(unittest.TestCase):

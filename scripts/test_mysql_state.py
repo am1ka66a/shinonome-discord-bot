@@ -22,7 +22,7 @@ class MySQLStateTests(unittest.TestCase):
 
     def setUp(self):
         with db.db_cursor(commit=True) as c:
-            for table in ("bot_reconcile_baseline", "bot_reconcile_meta", "bot_admin_snapshots", "bot_admin_operations", "bot_settings", "bot_game_events", "bot_game_sessions", "russian_roulette_active_matches", "russian_roulette_settlements", "russian_roulette_stats", "casino_logs", "logs", "activity_stats", "blacklist", "users"):
+            for table in ("xiaomi_memories", "lottery_entries", "lottery_rounds", "bot_reconcile_baseline", "bot_reconcile_meta", "bot_admin_snapshots", "bot_admin_operations", "bot_settings", "bot_game_events", "bot_game_sessions", "russian_roulette_active_matches", "russian_roulette_settlements", "russian_roulette_stats", "casino_logs", "logs", "activity_stats", "blacklist", "users"):
                 c.execute("DELETE FROM " + table)
             c.execute("INSERT INTO users (user_id,balance) VALUES ('1',1000),('2',1000)")
         self.store = state_repo.GameStore()
@@ -299,6 +299,47 @@ class MySQLStateTests(unittest.TestCase):
             if created:
                 admin.cursor().execute("DROP DATABASE shinonome_restore_test")
             admin.close()
+
+    def test_rr_stats_decimal_and_lottery_draw_on_mysql(self):
+        import datetime
+        from bot_modules import lottery_repo, rr_repo
+        with db.db_cursor(commit=True) as c:
+            c.execute("INSERT INTO bot_settings (setting_key,value_json) VALUES ('casino_open','true')")
+            c.execute(
+                "INSERT INTO russian_roulette_stats (user_id, games, wins, profit) "
+                "VALUES ('1', 5, 3, 2000), ('2', 4, 4, 4000)"
+            )
+        stats1 = rr_repo.fetch_rr_stats_sync(1)
+        self.assertEqual(stats1["games"], 5)
+        self.assertEqual(stats1["wins"], 3)
+        self.assertEqual(stats1["rate_rank"], 2)
+        board = rr_repo.fetch_rr_rate_leaderboard_sync(10)
+        self.assertEqual([r["user_id"] for r in board], ["2", "1"])
+
+        day1 = datetime.datetime(2026, 12, 9, 12, 0, 0)
+        day2 = datetime.datetime(2026, 12, 10, 0, 1, 0)
+        with patch.object(lottery_repo.config, "now_tw_naive", lambda: day1):
+            b1 = lottery_repo.buy_lottery_tickets_sync(1, 2, 100, 10)
+            b2 = lottery_repo.buy_lottery_tickets_sync(2, 1, 100, 10)
+        self.assertTrue(b1["ok"] and b2["ok"])
+        self.assertEqual(self.balances(), [800, 900])
+        drawn = lottery_repo.finalize_due_rounds_sync(day2)
+        self.assertEqual(len(drawn), 1)
+        self.assertIn(drawn[0]["winner_id"], ("1", "2"))
+        self.assertEqual(sum(self.balances()), 2000)
+
+    def test_xiaomi_daily_state_and_memory_on_mysql(self):
+        from bot_modules.xiaomi import daily_state, memory
+        daily_state.save_ai_used_sync("2026-12-10", 42)
+        self.assertEqual(daily_state.load_ai_used_sync("2026-12-10"), 42)
+        daily_state.add_redpacket_winner_sync("2026-12-10", 1)
+        self.assertEqual(daily_state.load_redpacket_winners_sync("2026-12-10"), {1})
+
+        self.assertTrue(memory.remember_sync(1, "喜歡打音遊"))
+        self.assertEqual(memory.list_user_sync(1), ["喜歡打音遊"])
+        self.assertEqual(memory.add_server_sync("伺服器規則測試", 99), 1)
+        self.assertEqual(memory.list_server_sync(), ["伺服器規則測試"])
+        self.assertEqual(memory.remove_server_sync(1), ["伺服器規則測試"])
 
 
 if __name__ == "__main__":

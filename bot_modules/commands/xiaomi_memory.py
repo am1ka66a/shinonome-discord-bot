@@ -68,7 +68,9 @@ def register_xiaomi_memory_commands(bot, ctx: typing.Dict[str, typing.Any]) -> N
         if not ok:
             return
         text = memory.format_list(notes) if notes else "目前沒有伺服器記憶。"
-        await _reply(interaction, "📌 伺服器記憶", text[:4000], color=0x5865F2)
+        if len(text) > 3950:
+            text = text[:3940].rstrip() + f"\n…（已達顯示上限，共 {len(notes)} 條）"
+        await _reply(interaction, "📌 伺服器記憶", text, color=0x5865F2)
 
     @group.command(name="server_add", description="[主人] 新增一條伺服器記憶，例如固定人設或伺服器梗")
     @app_commands.describe(text=f"{memory.SERVER_ITEM_CHARS} 字以內")

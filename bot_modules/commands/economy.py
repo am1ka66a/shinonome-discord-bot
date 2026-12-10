@@ -273,12 +273,13 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if err:
             return await interaction_send(interaction, err, ephemeral=True)
         target: typing.Union[discord.Member, discord.User] = resolved or interaction.user
+        is_bot_target = bool(getattr(target, "bot", False)) and target.id != getattr(getattr(bot, "user", None), "id", None)
         if target.id == interaction.user.id:
             await ensure_user_exists_async(target.id, 50000)
-        else:
+        elif not is_bot_target:
             await ensure_user_exists_async(target.id, 0)
         stats = await get_user_stats_async(target.id)
-        bal, total, wins, t_prof = stats
+        bal, total, wins, t_prof = stats or (0, 0, 0, 0)
         wr = (wins/total*100) if total > 0 else 0
         embed = discord.Embed(title="📊 帳戶統計", color=0x2b2d31)
         av = target.display_avatar.url if getattr(target, "display_avatar", None) else None
@@ -304,11 +305,12 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         if err:
             return await interaction_send(interaction, err, ephemeral=True)
         target: typing.Union[discord.Member, discord.User] = resolved or interaction.user
+        is_bot_target = bool(getattr(target, "bot", False)) and target.id != getattr(getattr(bot, "user", None), "id", None)
         if target.id == interaction.user.id:
             await ensure_user_exists_async(target.id, 50000)
-        else:
+        elif not is_bot_target:
             await ensure_user_exists_async(target.id, 0)
-        lv_row = await get_level_stats_async(target.id)
+        lv_row = await get_level_stats_async(target.id) or (0, 1)
         exp = int(lv_row[0] or 0)
         level_num = int(lv_row[1] or 1)
         calc_lv, cur_progress, next_need = calc_level_from_exp(exp)
