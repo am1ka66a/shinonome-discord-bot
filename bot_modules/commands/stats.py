@@ -84,6 +84,7 @@ def register_stats_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         await interaction_send(interaction, embed=embed)
 
     @bot.tree.command(name="share_stats", description="查看賭場回收分潤統計（管理）")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(days="近幾天統計（預設 7 天）")
     async def share_stats(interaction: discord.Interaction, days: int = 7):
         if interaction.user.id not in ALLOWED_HOST_IDS:

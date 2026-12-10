@@ -447,7 +447,7 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
 `/admin_audit reconcile` - 比對餘額與總帳流水
 `/admin_audit ai` - 查看 AI 聊天設定、今日用量與估計花費
 `/admin_reward_grant` - 全體活動獎勵（可同時發幣 + 發 EXP）
-`/admin_feature_toggle` - 線上開關功能（rob/bj/duel/redpacket/share）
+`/admin_feature_toggle` - 線上開關功能（rob/bj/duel/redpacket/coinflip/lottery/russian_roulette/share）
 """
         await interaction.response.send_message(help_text, ephemeral=True)
 

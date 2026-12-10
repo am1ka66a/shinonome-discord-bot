@@ -337,6 +337,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         )
         if err:
             return await interaction_send(interaction, err, ephemeral=True)
+        if getattr(criminal_user, "bot", False):
+            return await interaction_send(interaction, "❌ 不能追捕機器人。", ephemeral=True)
 
         await ensure_user_exists_async(interaction.user.id, 50000)
         await ensure_user_exists_async(criminal_user.id, 0)
@@ -733,6 +735,8 @@ def register_wanted_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             return await interaction_send(interaction, err, ephemeral=True)
         if target_user.id == interaction.user.id:
             return await interaction_send(interaction, "❌ 不能對自己使用。", ephemeral=True)
+        if getattr(target_user, "bot", False):
+            return await interaction_send(interaction, "❌ 不能對機器人使用。", ephemeral=True)
         now = now_tw_naive()
         result = await break_citizen_sync_async(interaction.user.id, target_user.id, now)
         if not result.get("ok"):

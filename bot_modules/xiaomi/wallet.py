@@ -29,18 +29,22 @@ REDPACKET_ASK = re.compile(
     r"|(要|討|求|想要|想拿)(個|一個|點)?(大)?紅包"
     r"|紅包(快)?(給我|發我|發一?個|來|拿來|呢|勒|咧|在哪)"
 )
-# Questions about red packets ("紅包要怎麼發") and talk of giving one to someone else
-# ("我昨天發紅包給阿明") go to the AI chat instead.
+# Questions about red packets ("紅包要怎麼發"), polite declines/negations ("不要給我紅包",
+# "謝謝你上次給的紅包"), and talk of giving one to someone else go to AI chat instead.
 REDPACKET_NOT_ASK = re.compile(
     r"怎麼|怎樣|如何|什麼|甚麼|為什麼|為何|規則|玩法|機率|能不能發|可以發嗎"
+    r"|不要|別[再給發送包要討求]|不用|不必|不想|謝謝|感謝|多謝|上次|昨天|前天|已經(拿|領|收)過"
     r"|紅包給(?!我)[^\s，。！？,.!?]"
     r"|(?<![給叫跟找向])我.{0,4}(發|包|送)了?.{0,2}紅包"
 )
 
 
 def is_redpacket_request(text: str) -> bool:
-    text = text or ""
-    return bool(REDPACKET_ASK.search(text)) and not REDPACKET_NOT_ASK.search(text)
+    if not text:
+        return False
+    from bot_modules.xiaomi.chat import to_traditional
+    normalized = to_traditional(text)
+    return bool(REDPACKET_ASK.search(normalized)) and not REDPACKET_NOT_ASK.search(normalized)
 
 
 def _tw_day() -> str:

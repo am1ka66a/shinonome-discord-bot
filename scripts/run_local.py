@@ -38,7 +38,13 @@ def preflight():
     if not os.getenv("DISCORD_TOKEN", "").strip():
         raise ValueError(".env 尚未填寫 DISCORD_TOKEN。")
     if not (os.getenv("MYSQL_URL") or os.getenv("DATABASE_URL")):
-        missing = [key for key in ("MYSQLHOST", "MYSQLPORT", "MYSQLUSER", "MYSQLPASSWORD", "MYSQLDATABASE") if not os.getenv(key, "").strip()]
+        required_pairs = (
+            ("MYSQLHOST", "DB_HOST"),
+            ("MYSQLUSER", "DB_USER"),
+            ("MYSQLPASSWORD", "DB_PASS"),
+            ("MYSQLDATABASE", "DB_NAME"),
+        )
+        missing = [primary for primary, fallback in required_pairs if not (os.getenv(primary, "").strip() or os.getenv(fallback, "").strip())]
         if missing:
             raise ValueError(".env 尚未填寫：" + ", ".join(missing))
     sys.path.insert(0, str(ROOT))
@@ -102,8 +108,6 @@ def main():
         log_dir.mkdir(exist_ok=True)
         runtime_log = str(log_dir / "local-runtime.log")
         os.environ.setdefault("BOT_LOG_FILE", runtime_log)
-        logging.basicConfig(filename=runtime_log, encoding="utf-8", level=logging.INFO,
-                            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
         os.environ["SHINONOME_LOCAL_LAUNCHER"] = str(Path(__file__).resolve())
         print("本機 Bot 啟動中；請保持電腦開機且不休眠。Ctrl+C 可停止。")
         runpy.run_path(str(ROOT / "bot.py"), run_name="__main__")
