@@ -586,6 +586,12 @@ class AIChat:
         # stops the bot from answering two people's questions in one message.
         self.in_flight: typing.Set[int] = set()
         self.refused_ids: typing.Deque[int] = collections.deque(maxlen=500)
+        self._owner_given_cache: typing.Optional[int] = None
+        self._owner_given_expires: float = 0.0
+
+    def invalidate_owner_given_cache(self) -> None:
+        self._owner_given_cache = None
+        self._owner_given_expires = 0.0
 
     def wants(self, message, bot_user) -> bool:
         if self.settings.channel_ids and message.channel.id not in self.settings.channel_ids:
@@ -639,17 +645,32 @@ class AIChat:
                 extra_mentions += 1
                 if extra_mentions >= 5:
                     break
-        try:
-            balances, leaders = await asyncio.to_thread(self.balance_lookup, [p[0] for p in people])
-        except Exception:
-            self.logger.exception("AI 聊天查詢餘額失敗，這次回覆不附餘額")
-            return ""
-        given = None
-        if self.owner_given_lookup is not None:
+        async def _lookup_balances():
             try:
-                given = await asyncio.to_thread(self.owner_given_lookup)
+                return await asyncio.to_thread(self.balance_lookup, [p[0] for p in people])
+            except Exception:
+                self.logger.exception("AI 聊天查詢餘額失敗，這次回覆不附餘額")
+                return None
+
+        async def _lookup_owner_given():
+            if self.owner_given_lookup is None:
+                return None
+            now_mono = time.monotonic()
+            if self._owner_given_cache is not None and now_mono < self._owner_given_expires:
+                return self._owner_given_cache
+            try:
+                val = await asyncio.to_thread(self.owner_given_lookup)
+                self._owner_given_cache = val
+                self._owner_given_expires = time.monotonic() + 60.0
+                return val
             except Exception:
                 self.logger.exception("AI 聊天查詢主人出資累計失敗")
+                return None
+
+        bal_res, given = await asyncio.gather(_lookup_balances(), _lookup_owner_given())
+        if bal_res is None:
+            return ""
+        balances, leaders = bal_res
         guild = getattr(message, "guild", None)
 
         def name_of(uid: str) -> str:
@@ -675,22 +696,27 @@ class AIChat:
 
     async def _images(self, message) -> typing.List[dict]:
         """Image blocks for the pictures on the message (or the one it replies to); unreadable ones are skipped."""
-        blocks = []
-        for att in image_attachments(message, self.settings.max_images):
+        atts = image_attachments(message, self.settings.max_images)
+        if not atts:
+            return []
+
+        async def _fetch_one(att):
             try:
                 data = await att.read()
             except Exception:
                 self.logger.warning("AI 聊天下載圖片失敗，略過 %s", getattr(att, "filename", "?"))
-                continue
+                return None
             if len(data) > IMAGE_MAX_RAW_BYTES:
                 self.logger.warning("AI 聊天圖片過大（%s bytes），略過 %s", len(data), getattr(att, "filename", "?"))
-                continue
+                return None
             media_type = sniff_image_type(data)
             if media_type is None:
                 self.logger.warning("AI 聊天認不出圖片格式，略過 %s", getattr(att, "filename", "?"))
-                continue
-            blocks.append(image_block(media_type, data))
-        return blocks
+                return None
+            return image_block(media_type, data)
+
+        fetched = await asyncio.gather(*(_fetch_one(att) for att in atts))
+        return [blk for blk in fetched if blk is not None]
 
     async def _save_daily(self) -> None:
         if self.daily_store is None:
@@ -771,9 +797,12 @@ class AIChat:
         try:
             async with self.semaphore:
                 async with message.channel.typing():
-                    history = await self._history(message, bot_user)
-                    images = await self._images(message)
-                    server_notes, own_notes = await self._memories(message.author.id)
+                    history, images, (server_notes, own_notes), bal_note = await asyncio.gather(
+                        self._history(message, bot_user),
+                        self._images(message),
+                        self._memories(message.author.id),
+                        self._balance_note(message, bot_user),
+                    )
                     name = speaker_label(message.author)
                     user_memory = self.memory.user_memory_note(name, own_notes) if self.memory else ""
                     reminder = self.memory.REMEMBER_REMINDER if self.memory else ""
@@ -783,7 +812,7 @@ class AIChat:
                     note = "\n\n".join(part for part in (
                         owner_names_note(self._owner_names(message)),
                         self.memory.server_memory_note(server_notes) if self.memory else "",
-                        await self._balance_note(message, bot_user)) if part)
+                        bal_note) if part)
                     response = await self.client.messages.create(
                         model=self.settings.model,
                         max_tokens=self.settings.max_tokens,

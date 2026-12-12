@@ -17,4 +17,4 @@
 
 資料庫版本 3 只新增查帳索引，不改變帳戶、餘額或歷史紀錄。查詢皆有限制筆數，總帳以游標翻頁，不做全表傳回。重置快照從版本 2 上線後的重置操作開始記錄，無法補回之前未保存的快照。
 
-資料庫版本 4 新增 `users.startup_granted`；版本 5 新增 `bot_reconcile_baseline`、`bot_reconcile_meta`；版本 6 新增 `xiaomi_memories`（小咪的伺服器與個人記憶表），皆不改變既有餘額或流水。
+資料庫版本 4 新增 `users.startup_granted`；版本 5 新增 `bot_reconcile_baseline`、`bot_reconcile_meta`；版本 6 新增 `xiaomi_memories`（小咪的伺服器與個人記憶表）；版本 7 新增 `users(balance)` 索引（`idx_users_balance`），皆不改變既有餘額或流水。

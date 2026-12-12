@@ -21,6 +21,9 @@ class MySQLStateTests(unittest.TestCase):
         db.init_db()
 
     def setUp(self):
+        from bot_modules import user_repo
+        user_repo.clear_user_exists_cache()
+        user_repo.reset_casino_stats_cache()
         with db.db_cursor(commit=True) as c:
             for table in ("xiaomi_memories", "lottery_entries", "lottery_rounds", "bot_reconcile_baseline", "bot_reconcile_meta", "bot_admin_snapshots", "bot_admin_operations", "bot_settings", "bot_game_events", "bot_game_sessions", "russian_roulette_active_matches", "russian_roulette_settlements", "russian_roulette_stats", "casino_logs", "logs", "activity_stats", "blacklist", "users"):
                 c.execute("DELETE FROM " + table)
@@ -69,9 +72,11 @@ class MySQLStateTests(unittest.TestCase):
         self.assertEqual(self.balances(), [1000, 1000])
         with db.db_cursor() as c:
             c.execute("SELECT version FROM bot_schema_migrations ORDER BY version")
-            self.assertEqual([r[0] for r in c.fetchall()], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([r[0] for r in c.fetchall()], [1, 2, 3, 4, 5, 6, 7])
             c.execute("SHOW INDEX FROM casino_logs WHERE Key_name='idx_casino_logs_user_id'")
             self.assertEqual([r[4] for r in c.fetchall()], ['user_id', 'id'])
+            c.execute("SHOW INDEX FROM users WHERE Key_name='idx_users_balance'")
+            self.assertEqual([r[4] for r in c.fetchall()], ['balance'])
 
     def test_concurrent_payout_credits_once(self):
         self.store.debit("ci:bj", "bj", 1, 100, "open")
@@ -340,6 +345,23 @@ class MySQLStateTests(unittest.TestCase):
         self.assertEqual(memory.add_server_sync("伺服器規則測試", 99), 1)
         self.assertEqual(memory.list_server_sync(), ["伺服器規則測試"])
         self.assertEqual(memory.remove_server_sync(1), ["伺服器規則測試"])
+
+    def test_incremental_casino_stats_and_blacklist_cache_on_mysql(self):
+        from bot_modules import user_repo
+        with db.db_cursor(commit=True) as c:
+            c.execute(
+                "INSERT INTO casino_logs (user_id, amount, reason, created_at) "
+                "VALUES ('1', 500, 'old gain', DATE_SUB(NOW(), INTERVAL 5 MINUTE)), "
+                "('1', -200, 'old loss', DATE_SUB(NOW(), INTERVAL 5 MINUTE))"
+            )
+        self.assertEqual(user_repo.fetch_casino_stats_rows(), (500, 200, 2000))
+        # Append recent rows and verify incremental sum stays exact
+        with db.db_cursor(commit=True) as c:
+            c.execute("INSERT INTO casino_logs (user_id, amount, reason) VALUES ('2', 300, 'new gain'), ('2', -50, 'new loss')")
+        self.assertEqual(user_repo.fetch_casino_stats_rows(), (800, 250, 2000))
+        with db.db_cursor(commit=True) as c:
+            c.execute("INSERT INTO blacklist (user_id) VALUES ('999')")
+        self.assertEqual(user_repo.fetch_all_blacklisted_ids(), frozenset({"999"}))
 
 
 if __name__ == "__main__":

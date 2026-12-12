@@ -1,11 +1,14 @@
 """One policy for Slash commands, components and passive rewards."""
 import asyncio
 import logging
+import time
 
 import discord
 
-from bot_modules.user_repo import is_blacklisted
+from bot_modules.user_repo import fetch_all_blacklisted_ids, is_blacklisted
 from bot_modules.discord_helpers import interaction_defer_if_needed, interaction_send
+
+BLACKLIST_CACHE_TTL_SECONDS = 60.0
 
 READ_COMMANDS = {
     "help", "adminhelp", "balance", "level", "record", "leaderboard", "lvleaderboard",
@@ -29,10 +32,32 @@ async def allowed(bot, uid):
 
 
 def install_policy(bot, host_ids, logger):
+    cache_lock = asyncio.Lock()
+    cached_ids = None
+    cache_expires = 0.0
+
+    def invalidate_blacklist_cache():
+        nonlocal cached_ids, cache_expires
+        cached_ids = None
+        cache_expires = 0.0
+
     async def checker(uid):
-        return await asyncio.to_thread(is_blacklisted, uid)
+        nonlocal cached_ids, cache_expires
+        now = time.monotonic()
+        ids = cached_ids
+        if ids is not None and now < cache_expires:
+            return str(uid) in ids
+        async with cache_lock:
+            now = time.monotonic()
+            if cached_ids is not None and now < cache_expires:
+                return str(uid) in cached_ids
+            fresh = await asyncio.to_thread(fetch_all_blacklisted_ids)
+            cached_ids = fresh
+            cache_expires = time.monotonic() + BLACKLIST_CACHE_TTL_SECONDS
+            return str(uid) in fresh
 
     bot.blacklist_checker = checker
+    bot.invalidate_blacklist_cache = invalidate_blacklist_cache
     previous = bot.tree.interaction_check
 
     async def check(interaction):

@@ -81,4 +81,6 @@ def reset_balances(request_id, actor_id, target_balance, reset_stats=False):
         result = dict(accounts=len(rows), delta=delta_total, target_balance=target_balance)
         c.execute("INSERT INTO bot_admin_operations (request_id,actor_id,action,result_json) VALUES (%s,%s,%s,%s)",
                   (str(request_id), str(actor_id), "reset_default" if reset_stats else "reset_zero", json.dumps(result)))
-        return result
+    from bot_modules import user_repo
+    user_repo.clear_user_exists_cache()
+    return result

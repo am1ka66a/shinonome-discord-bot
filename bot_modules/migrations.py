@@ -163,8 +163,17 @@ def xiaomi_memory_table(c):
     init_memory_table(c)
 
 
+def balance_index(c):
+    """Index users(balance) so leaderboards, /profile, /compare, and AI chat avoid full scans."""
+    try:
+        c.execute('CREATE INDEX idx_users_balance ON users (balance)')
+    except pymysql.MySQLError as error:
+        if not error.args or error.args[0] != 1061:
+            raise
+
+
 MIGRATIONS = ((1, baseline_schema), (2, maintenance_tables), (3, audit_indexes), (4, startup_grant_flag),
-              (5, reconcile_tables), (6, xiaomi_memory_table))
+              (5, reconcile_tables), (6, xiaomi_memory_table), (7, balance_index))
 
 
 def run_migrations(conn):

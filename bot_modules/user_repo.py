@@ -1,6 +1,53 @@
-from bot_modules import config
+import collections
+import datetime
+import threading
+
+from bot_modules import config, db as _db
 from bot_modules.db import call_with_db_retry, db_cursor
 from bot_modules.tx_ops import change_balance
+
+_ENSURED_MAX = 10_000
+_ensured_lock = threading.Lock()
+_ensured_conn_id = None
+_ensured_exists: "collections.OrderedDict[str, None]" = collections.OrderedDict()
+_ensured_granted: "collections.OrderedDict[str, None]" = collections.OrderedDict()
+
+_casino_stats_lock = threading.Lock()
+_casino_stats_state = {
+    "conn_id": None,
+    "stable_id": 0,
+    "stable_issued": 0,
+    "stable_recovered": 0,
+}
+
+
+def clear_user_exists_cache() -> None:
+    with _ensured_lock:
+        _ensured_exists.clear()
+        _ensured_granted.clear()
+
+
+def reset_casino_stats_cache() -> None:
+    with _casino_stats_lock:
+        _casino_stats_state.update(conn_id=None, stable_id=0, stable_issued=0, stable_recovered=0)
+
+
+def _remember_ensured(store: "collections.OrderedDict[str, None]", uid: str) -> None:
+    store[uid] = None
+    store.move_to_end(uid)
+    while len(store) > _ENSURED_MAX:
+        store.popitem(last=False)
+
+
+def _fetch_all_blacklisted_ids_once():
+    with db_cursor() as c:
+        c.execute("SELECT user_id FROM blacklist")
+        return frozenset(str(row[0]) for row in (c.fetchall() or ()) if row and row[0] is not None)
+
+
+def fetch_all_blacklisted_ids():
+    """Return all blacklisted user IDs as a frozenset (read-only, retried on transient DB errors)."""
+    return call_with_db_retry(_fetch_all_blacklisted_ids_once)
 
 
 def is_blacklisted(user_id):
@@ -29,20 +76,66 @@ def fetch_record_rows(user_id, limit: int = 50):
 
 
 def _fetch_casino_stats_rows_once():
+    conn_id = id(_db.get_db_connection)
+    cutoff = config.now_tw_naive() - datetime.timedelta(seconds=60)
     with db_cursor() as c:
-        # 一次掃描 casino_logs，避免 60 秒背景快照連掃兩遍把連線拖死
+        # O(1) 主鍵查詢最大值；搭配 60 秒穩定水位只增量掃描新列，避免永久總帳每次全表掃描。
+        c.execute("SELECT COALESCE(MAX(id), 0) FROM casino_logs")
+        cur_max = int((c.fetchone() or [0])[0] or 0)
+        with _casino_stats_lock:
+            if _casino_stats_state["conn_id"] != conn_id or cur_max < _casino_stats_state["stable_id"]:
+                _casino_stats_state.update(conn_id=conn_id, stable_id=0, stable_issued=0, stable_recovered=0)
+            old_stable = _casino_stats_state["stable_id"]
+            stable_issued = _casino_stats_state["stable_issued"]
+            stable_recovered = _casino_stats_state["stable_recovered"]
+
         c.execute(
-            "SELECT "
-            "COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0), "
-            "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0) "
-            "FROM casino_logs"
+            "SELECT COALESCE(MAX(id), 0) FROM casino_logs WHERE id > %s AND created_at < %s",
+            (old_stable, cutoff),
         )
-        issued_row = c.fetchone()
+        new_stable = int((c.fetchone() or [0])[0] or 0)
+        if new_stable > old_stable:
+            c.execute(
+                "SELECT "
+                "COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0) "
+                "FROM casino_logs WHERE id > %s AND id <= %s",
+                (old_stable, new_stable),
+            )
+            delta_row = c.fetchone()
+            delta_issued = int((delta_row[0] if delta_row else 0) or 0)
+            delta_recovered = int((delta_row[1] if delta_row else 0) or 0)
+            with _casino_stats_lock:
+                if _casino_stats_state["conn_id"] == conn_id and _casino_stats_state["stable_id"] == old_stable:
+                    _casino_stats_state["stable_id"] = new_stable
+                    _casino_stats_state["stable_issued"] += delta_issued
+                    _casino_stats_state["stable_recovered"] += delta_recovered
+                stable_id = _casino_stats_state["stable_id"]
+                stable_issued = _casino_stats_state["stable_issued"]
+                stable_recovered = _casino_stats_state["stable_recovered"]
+        else:
+            stable_id = old_stable
+
+        if cur_max > stable_id:
+            c.execute(
+                "SELECT "
+                "COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0) "
+                "FROM casino_logs WHERE id > %s",
+                (stable_id,),
+            )
+            tail_row = c.fetchone()
+            tail_issued = int((tail_row[0] if tail_row else 0) or 0)
+            tail_recovered = int((tail_row[1] if tail_row else 0) or 0)
+        else:
+            tail_issued = 0
+            tail_recovered = 0
+
         c.execute("SELECT COALESCE(SUM(balance), 0) FROM users")
         circulation_row = c.fetchone()
     return (
-        int((issued_row[0] if issued_row else 0) or 0),
-        int((issued_row[1] if issued_row else 0) or 0),
+        stable_issued + tail_issued,
+        stable_recovered + tail_recovered,
         int((circulation_row[0] if circulation_row else 0) or 0),
     )
 
@@ -127,22 +220,42 @@ def ensure_user_exists(user_id, startup_balance=config.DEFAULT_STARTUP_BALANCE):
     帳戶可能先被轉帳、紅包或聊天獎勵以 0 或入帳金額建立（startup_granted=0）。
     玩家第一次以 startup_balance>0 呼叫時補發一次，餘額與流水在同一筆交易寫入。
     """
+    global _ensured_conn_id
     uid = str(user_id)
     bal = int(startup_balance)
+    conn_id = id(_db.get_db_connection)
+    with _ensured_lock:
+        if _ensured_conn_id != conn_id:
+            _ensured_exists.clear()
+            _ensured_granted.clear()
+            _ensured_conn_id = conn_id
+        if uid in _ensured_granted:
+            _ensured_granted.move_to_end(uid)
+            return
+        if bal <= 0 and uid in _ensured_exists:
+            _ensured_exists.move_to_end(uid)
+            return
+
     with db_cursor(commit=True) as c:
         if bal <= 0:
             c.execute("INSERT IGNORE INTO users (user_id, balance) VALUES (%s, 0)", (uid,))
-            return
-        c.execute(
-            "INSERT IGNORE INTO users (user_id, balance, startup_granted) VALUES (%s, 0, 1)",
-            (uid,),
-        )
-        granted = c.rowcount > 0
-        if not granted:
-            c.execute("UPDATE users SET startup_granted=1 WHERE user_id=%s AND startup_granted=0", (uid,))
+        else:
+            c.execute(
+                "INSERT IGNORE INTO users (user_id, balance, startup_granted) VALUES (%s, 0, 1)",
+                (uid,),
+            )
             granted = c.rowcount > 0
-        if granted:
-            change_balance(c, uid, bal, config.REASON_USER_INITIAL_BALANCE)
+            if not granted:
+                c.execute("UPDATE users SET startup_granted=1 WHERE user_id=%s AND startup_granted=0", (uid,))
+                granted = c.rowcount > 0
+            if granted:
+                change_balance(c, uid, bal, config.REASON_USER_INITIAL_BALANCE)
+
+    with _ensured_lock:
+        if _ensured_conn_id == conn_id:
+            _remember_ensured(_ensured_exists, uid)
+            if bal > 0:
+                _remember_ensured(_ensured_granted, uid)
 
 
 async def ensure_user_exists_async(user_id, startup_balance=config.DEFAULT_STARTUP_BALANCE):

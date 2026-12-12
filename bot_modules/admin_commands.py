@@ -310,6 +310,9 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
             with db_cursor(commit=True, connect=get_db_connection) as c:
                 c.execute("INSERT IGNORE INTO blacklist (user_id) VALUES (%s)", (str(member.id),))
         await asyncio.to_thread(db_work)
+        invalidate_bl = getattr(bot, "invalidate_blacklist_cache", None)
+        if callable(invalidate_bl):
+            invalidate_bl()
         await interaction_send(interaction, f"{member.mention} 已加入黑名單。", ephemeral=True)
 
     @bot.tree.command(name="unban", description="[管理員] 將玩家移出黑名單")
@@ -333,6 +336,9 @@ def register_admin_commands(bot: discord.Client, ctx: typing.Dict[str, typing.An
             with db_cursor(commit=True, connect=get_db_connection) as c:
                 c.execute("DELETE FROM blacklist WHERE user_id=%s", (str(member.id),))
         await asyncio.to_thread(db_work)
+        invalidate_bl = getattr(bot, "invalidate_blacklist_cache", None)
+        if callable(invalidate_bl):
+            invalidate_bl()
         await interaction_send(interaction, f"{member.mention} 已解除黑名單。", ephemeral=True)
 
     class ResetConfirmation(discord.ui.View):
