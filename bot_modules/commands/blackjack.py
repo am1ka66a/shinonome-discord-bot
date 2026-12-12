@@ -143,7 +143,12 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         )
 
     async def send_game(channel, gv, **kwargs):
-        if store is not None and getattr(gv, "session_id", None) and not getattr(gv, "_game_over", False):
+        if (
+            store is not None
+            and getattr(gv, "session_id", None)
+            and not getattr(gv, "_game_over", False)
+            and not kwargs.get("animating", False)
+        ):
             await store.call("checkpoint", gv.session_id, gv.snapshot())
         if not kwargs.get("interaction") and getattr(gv, "message", None) is not None:
             # The last message an interaction returned edits through its webhook;
@@ -286,6 +291,7 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
             self._action_lock = asyncio.Lock()
             self._auto_settling = False
             self.message = None
+            self._cached_stats = None
             self.side_p, self.side_m = check_sidebets(self.hands[0], self.d_hand[0], p_bet, s_bet)
             self.update_buttons()
 
@@ -347,7 +353,11 @@ def register_blackjack_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
                 logger.exception("21點渲染錯誤 user=%s", self.user.id)
 
         async def _build_embed_async(self, **kwargs):
-            stats = await get_user_stats_async(self.user.id)
+            if kwargs.get("animating") and self._cached_stats is not None:
+                stats = self._cached_stats
+            else:
+                stats = await get_user_stats_async(self.user.id)
+                self._cached_stats = stats
             return blackjack_ui.build_game_embed(self, stats, **kwargs)
 
         @property

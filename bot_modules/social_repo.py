@@ -111,26 +111,24 @@ def fetch_user_cooldowns_sync(user_id: int) -> typing.Dict[str, typing.Any]:
     return {"items": items}
 
 
-def fetch_user_profile_sync(user_id: int) -> typing.Optional[typing.Dict[str, typing.Any]]:
-    uid = str(user_id)
-    with db_cursor() as c:
-        c.execute(
-            """SELECT balance, total_games, wins, total_profit, exp, level,
-                  COALESCE(role,'civilian'), COALESCE(wanted_stars,0), COALESCE(in_prison,0),
-                  COALESCE(arrest_count,0), COALESCE(good_citizen_cert_active,0), COALESCE(bail_debt,0)
-           FROM users WHERE user_id=%s""",
-            (uid,),
-        )
-        row = c.fetchone()
-        if not row:
-            return None
-        c.execute("SELECT COUNT(*) + 1 FROM users WHERE balance > %s", (int(row[0] or 0),))
-        bal_rank = int((c.fetchone() or [1])[0])
-        c.execute(
-            "SELECT COUNT(*) + 1 FROM users WHERE level > %s OR (level = %s AND exp > %s)",
-            (int(row[5] or 1), int(row[5] or 1), int(row[4] or 0)),
-        )
-        lv_rank = int((c.fetchone() or [1])[0])
+def _fetch_user_profile_in_cursor(c, uid: str) -> typing.Optional[typing.Dict[str, typing.Any]]:
+    c.execute(
+        """SELECT balance, total_games, wins, total_profit, exp, level,
+              COALESCE(role,'civilian'), COALESCE(wanted_stars,0), COALESCE(in_prison,0),
+              COALESCE(arrest_count,0), COALESCE(good_citizen_cert_active,0), COALESCE(bail_debt,0)
+       FROM users WHERE user_id=%s""",
+        (uid,),
+    )
+    row = c.fetchone()
+    if not row:
+        return None
+    c.execute("SELECT COUNT(*) + 1 FROM users WHERE balance > %s", (int(row[0] or 0),))
+    bal_rank = int((c.fetchone() or [1])[0])
+    c.execute(
+        "SELECT COUNT(*) + 1 FROM users WHERE level > %s OR (level = %s AND exp > %s)",
+        (int(row[5] or 1), int(row[5] or 1), int(row[4] or 0)),
+    )
+    lv_rank = int((c.fetchone() or [1])[0])
     total_games = int(row[1] or 0)
     wins = int(row[2] or 0)
     return {
@@ -152,6 +150,11 @@ def fetch_user_profile_sync(user_id: int) -> typing.Optional[typing.Dict[str, ty
     }
 
 
+def fetch_user_profile_sync(user_id: int) -> typing.Optional[typing.Dict[str, typing.Any]]:
+    with db_cursor() as c:
+        return _fetch_user_profile_in_cursor(c, str(user_id))
+
+
 def fetch_user_ranks_sync(user_id: int) -> typing.Optional[typing.Dict[str, typing.Any]]:
     profile = fetch_user_profile_sync(user_id)
     if not profile:
@@ -166,8 +169,9 @@ def fetch_user_ranks_sync(user_id: int) -> typing.Optional[typing.Dict[str, typi
 
 
 def fetch_compare_sync(user_a: int, user_b: int) -> typing.Dict[str, typing.Any]:
-    a = fetch_user_profile_sync(user_a)
-    b = fetch_user_profile_sync(user_b)
+    with db_cursor() as c:
+        a = _fetch_user_profile_in_cursor(c, str(user_a))
+        b = _fetch_user_profile_in_cursor(c, str(user_b))
     return {"a": a, "b": b}
 
 

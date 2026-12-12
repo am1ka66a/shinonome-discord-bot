@@ -407,6 +407,9 @@ def register_economy_commands(bot, ctx: typing.Dict[str, typing.Any]) -> None:
         await interaction_send(interaction, embed=embed)
         if to_xiaomi and interaction.channel is not None:
             if interaction.user.id == wallet.owner_id:
+                ai = getattr(bot, "ai_chat", None)
+                if ai is not None and hasattr(ai, "invalidate_owner_given_cache"):
+                    ai.invalidate_owner_given_cache()
                 await wallet.say(interaction.channel.id, "thanks_owner", amount=f"{amount:,}")
                 await wallet.check_apology(interaction.channel.id)
             else:

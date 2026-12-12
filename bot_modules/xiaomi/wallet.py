@@ -106,6 +106,9 @@ class XiaomiWallet:
                 return False
             if moved:
                 self.logger.info("小咪錢不夠，從主人帳戶補了 %s", moved)
+                ai = getattr(self.bot, "ai_chat", None)
+                if ai is not None and hasattr(ai, "invalidate_owner_given_cache"):
+                    ai.invalidate_owner_given_cache()
                 await self.check_apology(channel_id)
             return True
 
